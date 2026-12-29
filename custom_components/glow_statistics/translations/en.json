@@ -68,7 +68,20 @@
       },
       "last_reading": {
         "name": "Latest reading"
+      },
+      "permission_until": {
+        "name": "Permission valid until"
       }
+    }
+  },
+  "issues": {
+    "permission_ending": {
+      "title": "Glow's permission to read your {fuel} meter ends on {date}",
+      "description": "After {date}, Glow stops getting your {fuel} readings, so your statistics stop too. Renew the permission in the Bright app.\n\nThis alert goes away once Glow reports the new date, which is checked once a day."
+    },
+    "permission_ended": {
+      "title": "Glow's permission to read your {fuel} meter has ended",
+      "description": "It ended on {date}, so Glow no longer gets your {fuel} readings and your statistics have stopped. Renew the permission in the Bright app.\n\nThis alert goes away once Glow reports the new date, which is checked once a day."
     }
   },
   "exceptions": {

@@ -18,7 +18,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_OVERRIDES, DOMAIN, TARIFF_TZ
-from .coordinator import GlowConfigEntry, GlowCoordinator, Stream, current_consents
+from .coordinator import GlowConfigEntry, GlowCoordinator, Stream
 from .octopus import REGIONS
 from .tariffs import TariffResolver, overrides_for
 
@@ -169,7 +169,7 @@ def _connection(coordinator: GlowCoordinator, now: datetime) -> dict[str, Any]:
     error = coordinator.last_error
     permissions = [
         {"fuel": fuel, "verified": consent.verified, "valid_until": _iso(consent.valid_until)}
-        for fuel, consent in sorted(current_consents(coordinator.consents, now).items())
+        for fuel, consent in sorted(coordinator.permissions(now).items())
     ]
     return {
         "busy": coordinator.busy,

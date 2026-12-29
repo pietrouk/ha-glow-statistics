@@ -35,6 +35,7 @@ from .config_flow import validate_login
 from .const import (
     BACKFILL_DAYS_RANGE,
     CONF_BACKFILL_DAYS,
+    CONF_EXCLUDED,
     CONF_LOOKBACK_DAYS,
     CONF_OVERRIDES,
     CONF_SCAN_INTERVAL,
@@ -46,7 +47,7 @@ from .const import (
     PRICE_RANGE,
     SCAN_INTERVAL_RANGE,
 )
-from .coordinator import GlowConfigEntry
+from .coordinator import GlowConfigEntry, GlowCoordinator, join_words
 from .octopus import AGILE_OUTGOING, REGIONS
 from .overview import async_overview
 from .settings import SettingsError, check_options, current_options
@@ -100,21 +101,42 @@ async def ws_overview(
     connection.send_result(msg["id"], result)
 
 
+async def _meters(coordinator: GlowCoordinator) -> list[dict[str, Any]]:
+    """Every meter in the account, switched off or not, with what helps to tell them apart."""
+    # Kept across restarts, so a switched-off meter still has the newest reading it had.
+    seen = (await coordinator.async_stored()).get("latest_reading", {})
+    return [
+        {
+            "id": stream.resource.resource_id,
+            "title": stream.title,
+            "kind": "export" if stream.fuel.export else stream.fuel.key,
+            "statistic_id": stream.energy_id,
+            "latest": seen.get(stream.key),
+        }
+        for stream in coordinator.all_streams
+    ]
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/settings"})
 @websocket_api.require_admin
-@callback
-def ws_settings(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+@websocket_api.async_response
+async def ws_settings(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
     """Send the options as they are, with their limits."""
     entry = _any_entry(hass)
     if entry is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, f"{NAME} is not set up.")
         return
+    loaded = entry.state is ConfigEntryState.LOADED
     connection.send_result(
         msg["id"],
         {
             "options": current_options(entry.options),
             "username": entry.data.get(CONF_USERNAME),
-            "loaded": entry.state is ConfigEntryState.LOADED,
+            "loaded": loaded,
+            # Only known once the integration has logged in.
+            "meters": await _meters(entry.runtime_data) if loaded else [],
             # For export overrides that follow Octopus Agile Outgoing.
             "octopus": {"product": AGILE_OUTGOING, "regions": REGIONS},
             "limits": {
@@ -127,8 +149,8 @@ def ws_settings(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
     )
 
 
-def _changes(old: dict[str, Any], new: dict[str, Any]) -> str:
-    """What changed, for the activity log."""
+def _changes(old: dict[str, Any], new: dict[str, Any], titles: dict[str, str]) -> str:
+    """What changed, for the activity log. ``titles`` names the meters by resource ID."""
     parts = []
     if old[CONF_SCAN_INTERVAL] != new[CONF_SCAN_INTERVAL]:
         parts.append(f"refresh every {new[CONF_SCAN_INTERVAL]} min")
@@ -140,6 +162,11 @@ def _changes(old: dict[str, Any], new: dict[str, Any]) -> str:
         parts.append(f"tariff overrides ({len(new[CONF_OVERRIDES])})")
     if old[CONF_SHOW_PANEL] != new[CONF_SHOW_PANEL]:
         parts.append("page " + ("shown in" if new[CONF_SHOW_PANEL] else "hidden from") + " the sidebar")
+    before, after = set(old[CONF_EXCLUDED]), set(new[CONF_EXCLUDED])
+    for ids, state in ((after - before, "off"), (before - after, "on")):
+        if ids:
+            names = sorted(titles.get(rid, "a meter").lower() for rid in ids)
+            parts.append(f"{join_words(names)} switched {state}")
     return ", ".join(parts)
 
 
@@ -156,15 +183,18 @@ async def ws_save_settings(
     if entry is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, f"{NAME} is not set up.")
         return
+    loaded = entry.state is ConfigEntryState.LOADED
+    streams = entry.runtime_data.all_streams if loaded else []
+    titles = {s.resource.resource_id: s.title for s in streams}
     try:
-        options = check_options(msg["options"])
+        options = check_options(msg["options"], titles)
     except SettingsError as err:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
         return
     old = current_options(entry.options)
-    changed = _changes(old, options)
+    changed = _changes(old, options, titles)
     if changed:
-        if entry.state is ConfigEntryState.LOADED:
+        if loaded:
             coordinator = entry.runtime_data
             coordinator.activity.add(INFO, f"Settings changed on this page: {changed}.")
             await coordinator.activity.async_flush()

@@ -30,10 +30,28 @@ also adds a few sensors for cards and automations:
 | `sensor.glow_statistics_<fuel>_unit_rate` | unit rate in use today (GBP/kWh) | `measurement` |
 | `sensor.glow_statistics_<fuel>_standing_charge` | standing charge in use today (GBP/day) | `measurement` |
 | `sensor.glow_statistics_<fuel>_latest_reading` | end of the newest half-hour Glow has | timestamp (diagnostic) |
+| `sensor.glow_statistics_<fuel>_permission_valid_until` | when Glow's permission to read the meter ends (checked once a day) | timestamp (diagnostic) |
 
 The export meter has `sensor.glow_statistics_electricity_export_today` (kWh exported today) and,
 with an export override, `..._export_earnings_today` (money earned today) and `..._export_rate`
 (the export rate in force). Export has no standing charge.
+
+Glow can only read your meters while your permission lasts. From 30 days before it ends, the
+integration also shows an alert under **Settings → Repairs**, and another once it has ended. Renew
+the permission in the Bright app and the alert goes away at the next daily check. For a phone
+notification, use the *Permission valid until* sensor in an automation, for example:
+
+```yaml
+triggers:
+  - trigger: template
+    value_template: >
+      {% set until = states('sensor.glow_statistics_electricity_permission_valid_until') | as_datetime %}
+      {{ until is not none and until - now() < timedelta(days=30) }}
+actions:
+  - action: notify.notify
+    data:
+      message: Renew Glow's permission to read the electricity meter in the Bright app.
+```
 
 Today's totals and current prices poll independently at the configured interval, even during a
 long history import. Latest reading still follows the history import. Today's totals use completed
@@ -101,8 +119,8 @@ device's page in Home Assistant links to it, and **Configure** on the integratio
 
 * *Connection*: the last successful check, the last problem, when the next check runs, how long
   the current sign-in lasts (it renews by itself), and until when Glow may read each meter (the
-  MPAN and MPRN permissions). A permission that ends within 30 days, or has ended, is flagged: renew
-  it in the Bright app.
+  MPAN and MPRN permissions). A permission that ends within 30 days, or has ended, is flagged here
+  and under **Settings → Repairs**: renew it in the Bright app.
 * *Meters*: each meter's newest reading, the missing half hours in the 24 hours up to it, and its
   state: *Arriving*, *No new data* (nothing for over 3 days), *Last check failed* or *Waiting for
   the first import*.
@@ -120,6 +138,12 @@ device's page in Home Assistant links to it, and **Configure** on the integratio
   * *Look-back window* (default 10 days). Each refresh fetches and rewrites this many days.
   * *Backfill limit* (default 1830 days). The furthest back the first import looks.
   * *Show this page in the sidebar* (default on).
+* *Meters* (with more than one): untick a meter to leave it out, such as an old "ghost" meter Glow
+  still lists. It is no longer checked or counted on the Overview, and its device and sensors are
+  removed. The other meters keep their names and statistics: *Gas (2)* stays *Gas (2)*. What was
+  already saved for it stays until you delete it in **Developer tools → Statistics**; if the Energy
+  dashboard uses it, remove it there too. Tick the meter again to bring it back; the readings it
+  missed are filled in.
 * *Tariff overrides*: dated prices for one fuel, with optional time-of-day rates for electricity
   (see [Tariffs and cost](#tariffs-and-cost)), added and removed here.
 * *Re-import*: fetch a date range again and rewrite its statistics.
@@ -156,15 +180,15 @@ which is 00:00 GMT or 23:00 UTC in summer. Prices include VAT.
   Guarantee tariff. Glow has no export tariff, so this is the only way export is priced. An export
   override has a first day, an optional last day and an export rate, and no standing charge. Once
   one exists, the integration writes `glow_statistics:electricity_export_compensation`: the money
-  earned, nothing on days no export override covers.
+  earned, nothing on days no export override covers. Removing every export override stops updating
+  it but leaves what was written; delete it in **Developer tools → Statistics** if you no longer
+  want it.
 * **Octopus Agile Outgoing**: instead of a fixed rate, an export override can follow Octopus's
   Agile Outgoing prices, which change every half hour and differ by region. Choose your region:
   the letter at the end of your tariff code (`E-1R-AGILE-OUTGOING-19-05-13-C` is London, C). Each
   half hour earns its own Agile price, today's earnings and the rate sensor follow them, and the
   product code (`AGILE-OUTGOING-19-05-13`) can be changed if Octopus moves you to a newer one. If
-  Octopus can't be reached, earnings wait and catch up at the next check that reaches it. Removing every export override stops
-  updating it but leaves what was written; delete it in **Developer tools → Statistics** if you
-  no longer want it.
+  Octopus can't be reached, earnings wait and catch up at the next check that reaches it.
 * **Time-of-day rates** (electricity and export overrides): for a split tariff, add time bands,
   each with its own unit rate, for example 8.5p/kWh from 00:00 to 06:00, or a better export rate
   from 16:00 to 19:00. The override's unit rate covers the hours no band does. Times are UK clock
@@ -298,8 +322,9 @@ python3.14 -m venv .venv
 The tests use `pytest-homeassistant-custom-component` with fake Glowmarkt and Octopus APIs. They
 cover the config flow, Configure, backfill, late-data correction, Glow tariff and override costs
 (time-of-day rates included), export earnings (fixed and Octopus Agile Outgoing), Energy dashboard
-validation, and the Glow Statistics page: its figures, activity log, meter permissions, settings
-and Bright login (administrators only), device links and sidebar entry.
+validation, permission sensors and alerts, switched-off meters, and the Glow Statistics page: its
+figures, activity log, meter permissions, settings and Bright login (administrators only), device
+links and sidebar entry.
 
 ## Credits
 

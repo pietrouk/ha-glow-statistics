@@ -26,6 +26,7 @@ CONF_LOOKBACK_DAYS: Final = "lookback_days"
 CONF_BACKFILL_DAYS: Final = "backfill_days"
 CONF_OVERRIDES: Final = "tariff_overrides"
 CONF_SHOW_PANEL: Final = "show_panel"
+CONF_EXCLUDED: Final = "excluded_meters"  # Glow resource IDs of the meters switched off
 PANEL_URL_PATH: Final = "glow-statistics"  # the page's address: /glow-statistics
 
 DEFAULT_SCAN_INTERVAL: Final = 60  # minutes

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import date
 from typing import Any
 
 from .const import (
     BACKFILL_DAYS_RANGE,
     CONF_BACKFILL_DAYS,
+    CONF_EXCLUDED,
     CONF_LOOKBACK_DAYS,
     CONF_OVERRIDES,
     CONF_SCAN_INTERVAL,
@@ -68,6 +69,7 @@ def current_options(options: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {key: options.get(key, default) for key, (_, default, _) in NUMBERS.items()}
     out[CONF_SHOW_PANEL] = bool(options.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL))
     out[CONF_OVERRIDES] = [dict(o) for o in options.get(CONF_OVERRIDES, [])]
+    out[CONF_EXCLUDED] = list(options.get(CONF_EXCLUDED, []))
     return out
 
 
@@ -220,7 +222,17 @@ def sorted_overrides(overrides: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(overrides, key=lambda o: (o[OV_FUEL], o[OV_START]))
 
 
-def check_options(raw: Mapping[str, Any]) -> dict[str, Any]:
+def _excluded(raw: Any, meters: Collection[str]) -> list[str]:
+    """The switched-off meters' resource IDs. ``meters`` are the account's, if they are known."""
+    if not isinstance(raw or [], list) or not all(isinstance(rid, str) for rid in raw or []):
+        raise SettingsError(CONF_EXCLUDED, "invalid_meters", "The list of meters could not be read.")
+    excluded = sorted(set(raw or []))
+    if meters and set(meters) <= set(excluded):
+        raise SettingsError(CONF_EXCLUDED, "no_meters_left", "Keep at least one meter switched on.")
+    return excluded
+
+
+def check_options(raw: Mapping[str, Any], meters: Collection[str] = ()) -> dict[str, Any]:
     """All options, cleaned up, or a ``SettingsError`` for the first one that is wrong."""
     out: dict[str, Any] = {field: _whole_number(field, raw.get(field)) for field in NUMBERS}
     out[CONF_SHOW_PANEL] = bool(raw.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL))
@@ -230,4 +242,5 @@ def check_options(raw: Mapping[str, Any]) -> dict[str, Any]:
             raise SettingsError(CONF_OVERRIDES, "invalid_override", "A tariff override could not be read.")
         overrides.append(check_override(item, overrides))
     out[CONF_OVERRIDES] = sorted_overrides(overrides)
+    out[CONF_EXCLUDED] = _excluded(raw.get(CONF_EXCLUDED), meters)
     return out

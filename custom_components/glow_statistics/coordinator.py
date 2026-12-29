@@ -13,6 +13,7 @@ from homeassistant.components.recorder.statistics import async_add_external_stat
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -23,6 +24,7 @@ from .api import GlowAuthError, GlowClient, GlowConnectionError, GlowConsent, Gl
 from .const import (
     BACKFILL_EMPTY_WINDOWS,
     CONF_BACKFILL_DAYS,
+    CONF_EXCLUDED,
     CONF_LOOKBACK_DAYS,
     CONF_OVERRIDES,
     CONF_SCAN_INTERVAL,
@@ -85,17 +87,35 @@ def join_words(words: list[str]) -> str:
 def current_consents(consents: list[GlowConsent], now: datetime) -> dict[str, GlowConsent]:
     """The permission that counts for each fuel: the verified one that lasts longest.
 
-    Glow keeps old, unverified records that have run out; they are left out.
+    Glow keeps old, unverified records that have run out. They only count for a fuel with nothing
+    better, whose permission has therefore ended: the newest of them says when.
     """
     best: dict[str, GlowConsent] = {}
+    ended: dict[str, GlowConsent] = {}
     for consent in consents:
         fuel = CONSENT_FUELS.get(consent.kind)
-        if fuel is None or not (consent.verified or (consent.valid_until and consent.valid_until > now)):
+        if fuel is None:
             continue
-        known = best.get(fuel)
+        current = consent.verified or (consent.valid_until is not None and consent.valid_until > now)
+        if not current and consent.valid_until is None:
+            continue
+        group = best if current else ended
+        known = group.get(fuel)
         if known is None or (consent.valid_until or now) > (known.valid_until or now):
-            best[fuel] = consent
-    return best
+            group[fuel] = consent
+    return ended | best
+
+
+def permission_issue_id(entry_id: str, fuel: str, kind: str) -> str:
+    """Repairs issue about a permission; ``kind`` is "ending" or "ended"."""
+    return f"permission_{kind}_{fuel}_{entry_id}"
+
+
+def clear_permission_issues(hass: HomeAssistant, entry_id: str) -> None:
+    """Take this entry's permission alerts out of Repairs."""
+    for fuel in CONSENT_FUELS.values():
+        for kind in ("ending", "ended"):
+            ir.async_delete_issue(hass, DOMAIN, permission_issue_id(entry_id, fuel, kind))
 
 
 @dataclass(slots=True)
@@ -138,6 +158,11 @@ class Stream:
     def label(self) -> str:
         """Suffix for names of further meters."""
         return f" ({self.suffix[1:]})" if self.suffix else ""
+
+    @property
+    def permission_fuel(self) -> str:
+        """Whose permission covers this meter: export is read under the electricity one (MPAN)."""
+        return "gas" if self.fuel.key == "gas" else "electricity"
 
     @property
     def title(self) -> str:
@@ -262,9 +287,15 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
         # Octopus Agile prices, for export overrides that follow them.
         self.octopus = OctopusClient(async_get_clientsession(hass))
         # The integration reloads when the overrides change, so this stays right.
-        self.streams = build_streams(
+        # Every meter in the account. Those switched off in the settings are left out of
+        # ``streams``, so nothing asks Glow for them, but they keep their place in the numbering:
+        # switching off "Gas" doesn't turn "Gas (2)" into "Gas".
+        self.all_streams = build_streams(
             resources, {o.get(OV_FUEL) for o in entry.options.get(CONF_OVERRIDES, [])}
         )
+        excluded = set(entry.options.get(CONF_EXCLUDED, []))
+        self.streams = [s for s in self.all_streams if s.resource.resource_id not in excluded]
+        self.excluded = [s for s in self.all_streams if s.resource.resource_id in excluded]
         self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._stored: dict[str, Any] | None = None
         self._sync_lock = asyncio.Lock()
@@ -522,6 +553,36 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
                     "If this lasts, check that the Bright app shows them.",
                 )
 
+    def permissions(self, now: datetime) -> dict[str, GlowConsent]:
+        """The permission that counts for each fuel with a meter that is imported."""
+        fuels = {s.permission_fuel for s in self.streams}
+        return {f: c for f, c in current_consents(self.consents, now).items() if f in fuels}
+
+    def _update_permission_issues(self, permissions: dict[str, GlowConsent], now: datetime) -> None:
+        """An alert in Repairs while a permission runs out soon or has ended; gone once renewed."""
+        for fuel in CONSENT_FUELS.values():
+            until = permissions[fuel].valid_until if fuel in permissions else None
+            current = None
+            if until is not None and until <= now:
+                current = "ended"
+            elif until is not None and until - now <= CONSENT_WARN_BEFORE:
+                current = "ending"
+            # Separate issues: ignoring "ends soon" in Repairs doesn't hide that it has ended.
+            for kind in ("ending", "ended"):
+                issue_id = permission_issue_id(self.config_entry.entry_id, fuel, kind)
+                if until is None or kind != current:
+                    ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+                    continue
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    issue_id,
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.ERROR if kind == "ended" else ir.IssueSeverity.WARNING,
+                    translation_key=f"permission_{kind}",
+                    translation_placeholders={"fuel": fuel, "date": uk_date(until)},
+                )
+
     async def _async_check_consents(self) -> None:
         """Once a day, ask until when Glow may read each meter, and warn before it runs out."""
         now = dt_util.utcnow()
@@ -534,7 +595,10 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
             return
         self.consents_checked = now
         self.consents = consents
-        for fuel, consent in current_consents(consents, now).items():
+        permissions = self.permissions(now)
+        self._update_permission_issues(permissions, now)
+        self.async_update_listeners()
+        for fuel, consent in permissions.items():
             until = consent.valid_until
             if until is None:
                 continue

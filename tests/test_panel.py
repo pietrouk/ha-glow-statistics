@@ -353,6 +353,7 @@ async def test_settings_are_read_and_saved(
         "backfill_days": 1830,
         "show_panel": True,
         "tariff_overrides": [],
+        "excluded_meters": [],
     }
     assert response["result"]["limits"]["scan_interval"] == [30, 720]
 
@@ -378,6 +379,7 @@ async def test_settings_are_read_and_saved(
         "tariff_overrides": [
             {"fuel": "gas", "start": "2026-07-01", "end": None, "standing_charge": 30.5, "unit_rate": 6.0}
         ],
+        "excluded_meters": [],
     }
     # The integration restarted with the new interval, and the change is in the log.
     assert config_entry.state is ConfigEntryState.LOADED

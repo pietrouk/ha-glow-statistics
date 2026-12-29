@@ -19,6 +19,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_utc_time_change
@@ -26,7 +27,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL, DOMAIN, NAME, PANEL_URL_PATH, TARIFF_TZ
-from .coordinator import GlowConfigEntry, StreamData
+from .coordinator import GlowConfigEntry, GlowCoordinator, Stream, StreamData
 from .live import LiveMeter
 from .statistics import CURRENCY
 
@@ -109,6 +110,26 @@ SENSORS: tuple[GlowSensorDescription, ...] = (
 )
 
 
+def _permission_unique_id(entry: GlowConfigEntry, stream: Stream) -> str:
+    return f"{entry.unique_id}_{stream.key}_permission_until"
+
+
+def _device_info(entry: GlowConfigEntry, stream: Stream) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"{entry.unique_id}_{stream.key}")},
+        name=f"{NAME} {stream.fuel.name.split()[0].capitalize()}"
+        + (" export" if stream.fuel.export else "")
+        + stream.label,
+        manufacturer="Hildebrand",
+        model=f"Glow DCC {stream.fuel.classifier}",
+        entry_type=DeviceEntryType.SERVICE,
+        # The device page's link opens the Glow Statistics page, where every setting is.
+        configuration_url=f"homeassistant://{PANEL_URL_PATH}"
+        if entry.options.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL)
+        else None,
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: GlowConfigEntry,
@@ -119,8 +140,18 @@ async def async_setup_entry(
     # Keep history scheduled even if all latest-reading entities are disabled.
     entry.async_on_unload(coordinator.async_add_listener(lambda: None))
     await coordinator.async_stored()
-    entities = []
+    entities: list[SensorEntity] = []
     meters = []
+    # One permission covers a fuel, so its first meter has the sensor.
+    by_permission: dict[str, Stream] = {}
+    registry = er.async_get(hass)
+    for stream in coordinator.streams:
+        if by_permission.setdefault(stream.permission_fuel, stream) is stream:
+            continue
+        # It had the sensor while an earlier meter was switched off.
+        if old := registry.async_get_entity_id("sensor", DOMAIN, _permission_unique_id(entry, stream)):
+            registry.async_remove(old)
+    entities.extend(GlowPermissionSensor(coordinator, stream) for stream in by_permission.values())
     for stream in coordinator.streams:
         live = LiveMeter(coordinator, stream)
         meters.append(live)
@@ -174,19 +205,7 @@ class GlowSensor(CoordinatorEntity, SensorEntity):
         self._stream = stream
         entry = live.history.config_entry
         self._attr_unique_id = f"{entry.unique_id}_{stream.key}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{entry.unique_id}_{stream.key}")},
-            name=f"{NAME} {stream.fuel.name.split()[0].capitalize()}"
-            + (" export" if stream.fuel.export else "")
-            + stream.label,
-            manufacturer="Hildebrand",
-            model=f"Glow DCC {stream.fuel.classifier}",
-            entry_type=DeviceEntryType.SERVICE,
-            # The device page's link opens the Glow Statistics page, where every setting is.
-            configuration_url=f"homeassistant://{PANEL_URL_PATH}"
-            if entry.options.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL)
-            else None,
-        )
+        self._attr_device_info = _device_info(entry, stream)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -231,3 +250,30 @@ class GlowSensor(CoordinatorEntity, SensorEntity):
         if self.entity_description.resets_daily:
             return _today_start()
         return None
+
+
+class GlowPermissionSensor(CoordinatorEntity[GlowCoordinator], SensorEntity):
+    """Until when Glow may read the meter (checked once a day). Readings stop after that."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "permission_until"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: GlowCoordinator, stream: Stream) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        self._fuel = stream.permission_fuel
+        self._attr_unique_id = _permission_unique_id(entry, stream)
+        self._attr_device_info = _device_info(entry, stream)
+
+    @property
+    def available(self) -> bool:
+        """The date still holds while Glow can't be reached."""
+        return self.native_value is not None or super().available
+
+    @property
+    def native_value(self) -> datetime | None:
+        """End of the permission; unknown until checked, or if Glow gives no date."""
+        consent = self.coordinator.permissions(dt_util.utcnow()).get(self._fuel)
+        return consent.valid_until if consent else None

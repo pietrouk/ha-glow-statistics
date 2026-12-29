@@ -582,7 +582,8 @@ class GlowStatisticsPanel extends HTMLElement {
     if (!s.loaded) {
       view.append(el("p", { class: "message" }, "Glow Statistics isn't running at the moment. You can still change its settings."));
     }
-    const cards = [this._generalCard(s), this._overridesCard(s), this._reimportCard(s)];
+    const cards = [this._generalCard(s), this._metersSwitchCard(s), this._overridesCard(s), this._reimportCard(s)]
+      .filter(Boolean);
     // When it isn't running, the login is the likeliest thing to fix.
     if (s.loaded) cards.push(this._loginCard(s));
     else cards.unshift(this._loginCard(s));
@@ -664,6 +665,35 @@ class GlowStatisticsPanel extends HTMLElement {
     return el("article", { class: "card" },
       el("h3", {}, "Checking Glow"),
       el("p", { class: "sub" }, "Saving restarts Glow Statistics; the page reloads its data by itself."),
+      form);
+  }
+
+  /** A switch per meter in the account, to leave out one that isn't yours or no longer exists. */
+  _metersSwitchCard(s) {
+    const f = this._fmt;
+    const meters = s.meters || [];
+    if (meters.length < 2) return null;
+    const excluded = s.options.excluded_meters || [];
+    const status = this._status("meters");
+    const boxes = meters.map((m) => el("input", { type: "checkbox", value: m.id, checked: !excluded.includes(m.id) }));
+    const known = new Set(meters.map((m) => m.id));
+    const form = el("form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const off = boxes.filter((box) => !box.checked).map((box) => box.value);
+        // Keep a switched-off meter that Glow doesn't list at the moment.
+        const list = [...excluded.filter((id) => !known.has(id)), ...off];
+        await this._save({ ...this._settings.options, excluded_meters: list }, "meters", status);
+      },
+    },
+    meters.map((m, i) => el("label", { class: "check" }, boxes[i],
+      el("span", {}, m.title,
+        el("span", { class: "small" }, m.latest ? `Newest reading ${f.when(parseDate(m.latest))}` : "No readings yet"),
+        el("span", { class: "small id" }, m.statistic_id)))),
+    el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Save"), status));
+    return el("article", { class: "card" },
+      el("h3", {}, "Meters"),
+      el("p", { class: "sub" }, "Untick a meter to leave it out, such as an old meter Glow still lists. It is no longer checked or counted on the Overview, and its sensors are removed. The other meters keep their names and statistics. Statistics already saved stay until you delete them in Developer tools → Statistics; if the Energy dashboard uses them, remove them there too."),
       form);
   }
 
@@ -935,6 +965,7 @@ input, select {
 .unit { color: var(--secondary-text-color); }
 .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; }
 .check input { margin-top: 3px; }
+.small.id { overflow-wrap: anywhere; }
 .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
 .status:empty { display: none; }
 .band-section { margin-top: 8px; }

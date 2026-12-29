@@ -15,13 +15,14 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .activity import INFO, ActivityLog
 from .api import GlowAuthError, GlowClient, GlowError
 from .const import ATTR_END_DATE, ATTR_START_DATE, DOMAIN, SERVICE_REIMPORT
-from .coordinator import GlowConfigEntry, GlowCoordinator, join_words
+from .coordinator import GlowConfigEntry, GlowCoordinator, clear_permission_issues, join_words
 from .panel import async_hide_panel, async_register_websocket, async_show_panel, shows_panel
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,14 +72,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
 
     coordinator = GlowCoordinator(hass, entry, client, resources)
     await coordinator.activity.async_load()
-    if not coordinator.streams:
+    _remove_excluded_devices(hass, entry, coordinator)
+    if coordinator.excluded and not coordinator.streams:
+        coordinator.activity.add(
+            INFO, "Started: logged in to Bright, but every meter is switched off in Settings."
+        )
+    elif not coordinator.streams:
         _LOGGER.warning("No electricity or gas consumption resources found in this Glow account")
         coordinator.activity.add(
             INFO, "Started: logged in to Bright, but the account has no meters to import."
         )
     else:
         meters = join_words([s.title.lower() for s in coordinator.streams])
-        coordinator.activity.add(INFO, f"Started: logged in to Bright and found {meters}.")
+        off = join_words([s.title.lower() for s in coordinator.excluded]) if coordinator.excluded else ""
+        coordinator.activity.add(
+            INFO,
+            f"Started: logged in to Bright and found {meters}."
+            + (f" Switched off in Settings: {off}." if off else ""),
+        )
     entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -86,6 +97,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool
     # in the background instead of holding up Home Assistant's start-up.
     entry.async_create_background_task(hass, coordinator.async_refresh(), f"{DOMAIN}_first_refresh")
     return True
+
+
+def _remove_excluded_devices(
+    hass: HomeAssistant, entry: GlowConfigEntry, coordinator: GlowCoordinator
+) -> None:
+    """Take away the devices and sensors of meters switched off in the settings.
+
+    Home Assistant remembers their entity IDs, so they come back as they were if the meter is
+    switched on again.
+    """
+    registry = dr.async_get(hass)
+    for stream in coordinator.excluded:
+        device = registry.async_get_device(identifiers={(DOMAIN, f"{entry.unique_id}_{stream.key}")})
+        if device is not None:
+            registry.async_remove_device(device.id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
@@ -99,10 +125,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> boo
         await entry.runtime_data.activity.async_flush()
         if entry.disabled_by is not None:
             async_hide_panel(hass)
+            clear_permission_issues(hass, entry.entry_id)
     return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> None:
     """The integration was deleted: take the page away and delete the activity log."""
     async_hide_panel(hass)
+    clear_permission_issues(hass, entry.entry_id)
     await ActivityLog(hass, entry.entry_id).async_remove()

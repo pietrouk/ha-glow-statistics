@@ -9,6 +9,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
+from .const import CONF_EXCLUDED
 from .coordinator import GlowConfigEntry
 
 TO_REDACT = {CONF_USERNAME, CONF_PASSWORD, "token", "resource_id", "ve_id", "ve_name", "unique_id", "title"}
@@ -23,7 +24,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: GlowCon
         "entry": async_redact_data(
             {"title": entry.title, "unique_id": entry.unique_id, "data": dict(entry.data)}, TO_REDACT
         ),
-        "options": dict(entry.options),
+        "options": async_redact_data(dict(entry.options), {CONF_EXCLUDED}),
+        "excluded": [s.key for s in coordinator.excluded],
         "resources": [async_redact_data(asdict(r), TO_REDACT) for r in coordinator.resources],
         "streams": [
             {"key": s.key, "classifier": s.fuel.classifier, "energy_id": s.energy_id, "cost_id": s.cost_id}

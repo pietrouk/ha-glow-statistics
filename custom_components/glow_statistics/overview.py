@@ -188,7 +188,7 @@ def _connection(coordinator: GlowCoordinator, now: datetime) -> dict[str, Any]:
 
 
 async def async_overview(hass: HomeAssistant, entry: GlowConfigEntry) -> dict[str, Any]:
-    """Everything the Overview tab shows for the (single) config entry."""
+    """Everything the Overview tab shows for one home."""
     coordinator = entry.runtime_data
     now = dt_util.utcnow()
     yesterday = now.astimezone(TARIFF_TZ).date() - timedelta(days=1)

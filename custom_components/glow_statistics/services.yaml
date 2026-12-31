@@ -10,3 +10,8 @@ reimport:
       example: "2026-01-07"
       selector:
         date:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: glow_statistics

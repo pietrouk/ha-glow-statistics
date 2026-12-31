@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import GlowAuthError, GlowError
-from .const import DOMAIN, TARIFF_TZ
+from .const import TARIFF_TZ
 from .coordinator import GlowCoordinator, Stream
 from .octopus import OctopusError
 from .statistics import glow_or_rate
@@ -33,7 +33,7 @@ class LiveMeter:
         self.usage = DataUpdateCoordinator[tuple[date, float | None]](
             history.hass,
             _LOGGER,
-            name=f"{DOMAIN}_{stream.key}_today",
+            name=f"{history.name}_{stream.key}_today",
             config_entry=history.config_entry,
             update_interval=history.update_interval,
             update_method=self._usage,
@@ -41,7 +41,7 @@ class LiveMeter:
         self.tariff = DataUpdateCoordinator[tuple[date, Prices | None]](
             history.hass,
             _LOGGER,
-            name=f"{DOMAIN}_{stream.key}_tariff",
+            name=f"{history.name}_{stream.key}_tariff",
             config_entry=history.config_entry,
             update_interval=history.update_interval,
             update_method=self._tariff,

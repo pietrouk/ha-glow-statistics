@@ -21,46 +21,67 @@ from homeassistant.helpers.typing import ConfigType
 
 from .activity import INFO, ActivityLog
 from .api import GlowAuthError, GlowClient, GlowError
-from .const import ATTR_END_DATE, ATTR_START_DATE, DOMAIN, SERVICE_REIMPORT
+from .const import ATTR_CONFIG_ENTRY_ID, ATTR_END_DATE, ATTR_START_DATE, DOMAIN, SERVICE_REIMPORT
 from .coordinator import GlowConfigEntry, GlowCoordinator, clear_permission_issues, join_words
-from .panel import async_hide_panel, async_register_websocket, async_show_panel, shows_panel
+from .homes import async_get_memory, home_label
+from .panel import async_register_websocket, async_update_sidebar
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-REIMPORT_SCHEMA = vol.Schema({vol.Required(ATTR_START_DATE): cv.date, vol.Optional(ATTR_END_DATE): cv.date})
+REIMPORT_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_START_DATE): cv.date,
+        vol.Optional(ATTR_END_DATE): cv.date,
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+    }
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the re-import service."""
 
     async def _reimport(call: ServiceCall) -> None:
-        entries = [e for e in hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED]
+        wanted = call.data.get(ATTR_CONFIG_ENTRY_ID)
+        entries = [
+            e
+            for e in hass.config_entries.async_entries(DOMAIN)
+            if e.state is ConfigEntryState.LOADED and wanted in (None, e.entry_id)
+        ]
         if not entries:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_loaded")
+        problems = []
         for entry in entries:
             try:
                 await entry.runtime_data.async_reimport(
                     call.data[ATTR_START_DATE], call.data.get(ATTR_END_DATE)
                 )
-            except ConfigEntryAuthFailed as err:
-                raise HomeAssistantError(str(err)) from err
-            except GlowError as err:
-                raise HomeAssistantError(f"Glowmarkt API error: {err}") from err
+            except (ConfigEntryAuthFailed, GlowError) as err:
+                problem = (
+                    str(err) if isinstance(err, ConfigEntryAuthFailed) else f"Glowmarkt API error: {err}"
+                )
+                if len(entries) == 1:
+                    raise HomeAssistantError(problem) from err
+                problems.append(f"{home_label(entry)}: {problem}")  # the other homes still go ahead
+        if problems:
+            raise HomeAssistantError("; ".join(problems))
 
     hass.services.async_register(DOMAIN, SERVICE_REIMPORT, _reimport, schema=REIMPORT_SCHEMA)
     async_register_websocket(hass)
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
+    """Nothing to change: both versions are current (see ``PREFIX_VERSION`` in homes.py)."""
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> bool:
     """Log in, find the meters and start the hourly import."""
     # The page goes in first, so it can say what is wrong if logging in fails.
-    if shows_panel(entry):
-        await async_show_panel(hass)
-    else:
-        async_hide_panel(hass)
+    await async_update_sidebar(hass)
+    await (await async_get_memory(hass)).async_remember(entry)
     client = GlowClient(async_get_clientsession(hass), entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD])
     try:
         await client.authenticate()
@@ -126,13 +147,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> boo
     if unloaded:
         await entry.runtime_data.activity.async_flush()
         if entry.disabled_by is not None:
-            async_hide_panel(hass)
+            await async_update_sidebar(hass)
             clear_permission_issues(hass, entry.entry_id)
     return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: GlowConfigEntry) -> None:
-    """The integration was deleted: take the page away and delete the activity log."""
-    async_hide_panel(hass)
+    """The home was deleted: take the page away with the last one and delete its activity log."""
+    await async_update_sidebar(hass)
     clear_permission_issues(hass, entry.entry_id)
     await ActivityLog(hass, entry.entry_id).async_remove()

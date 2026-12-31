@@ -9,10 +9,32 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_EXCLUDED
+from .const import CONF_EXCLUDED, CONF_HOME_NAME, CONF_STATISTIC_PREFIX, DOMAIN
 from .coordinator import GlowConfigEntry
+from .homes import statistic_prefix
 
-TO_REDACT = {CONF_USERNAME, CONF_PASSWORD, "token", "resource_id", "ve_id", "ve_name", "unique_id", "title"}
+TO_REDACT = {
+    CONF_USERNAME,
+    CONF_PASSWORD,
+    CONF_STATISTIC_PREFIX,
+    "token",
+    "resource_id",
+    "ve_id",
+    "ve_name",
+    "unique_id",
+    "title",
+}
+
+
+def _without_home(value: Any, prefix: str) -> Any:
+    """The same data with the home's name, which can be an address, taken out of statistic IDs."""
+    if isinstance(value, dict):
+        return {_without_home(k, prefix): _without_home(v, prefix) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_home(v, prefix) for v in value]
+    if isinstance(value, str):
+        return value.replace(f"{DOMAIN}:{prefix}_", f"{DOMAIN}:home_")
+    return value
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: GlowConfigEntry) -> dict[str, Any]:
@@ -20,11 +42,11 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: GlowCon
     coordinator = entry.runtime_data
     data = coordinator.data
     stored = await coordinator.async_stored()
-    return {
+    diagnostics = {
         "entry": async_redact_data(
             {"title": entry.title, "unique_id": entry.unique_id, "data": dict(entry.data)}, TO_REDACT
         ),
-        "options": async_redact_data(dict(entry.options), {CONF_EXCLUDED}),
+        "options": async_redact_data(dict(entry.options), {CONF_EXCLUDED, CONF_HOME_NAME}),
         "excluded": [s.key for s in coordinator.excluded],
         "resources": [async_redact_data(asdict(r), TO_REDACT) for r in coordinator.resources],
         "streams": [
@@ -39,3 +61,5 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: GlowCon
         },
         "tariff_history": stored.get("tariff_history", {}),
     }
+    prefix = statistic_prefix(entry)
+    return _without_home(diagnostics, prefix) if prefix else diagnostics

@@ -26,8 +26,9 @@ from homeassistant.helpers.event import async_track_utc_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL, DOMAIN, NAME, PANEL_URL_PATH, TARIFF_TZ
+from .const import DOMAIN, NAME, PANEL_URL_PATH, TARIFF_TZ
 from .coordinator import GlowConfigEntry, GlowCoordinator, Stream, StreamData
+from .homes import home_name, shows_panel
 from .live import LiveMeter
 from .statistics import CURRENCY
 
@@ -115,17 +116,19 @@ def _permission_unique_id(entry: GlowConfigEntry, stream: Stream) -> str:
 
 
 def _device_info(entry: GlowConfigEntry, stream: Stream) -> DeviceInfo:
+    name = home_name(entry)
     return DeviceInfo(
         identifiers={(DOMAIN, f"{entry.unique_id}_{stream.key}")},
-        name=f"{NAME} {stream.fuel.name.split()[0].capitalize()}"
+        name=f"{name or NAME} {stream.fuel.name.split()[0].capitalize()}"
         + (" export" if stream.fuel.export else "")
         + stream.label,
         manufacturer="Hildebrand",
         model=f"Glow DCC {stream.fuel.classifier}",
         entry_type=DeviceEntryType.SERVICE,
         # The device page's link opens the Glow Statistics page, where every setting is.
-        configuration_url=f"homeassistant://{PANEL_URL_PATH}"
-        if entry.options.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL)
+        # With a name there can be more homes, so it says which one to open.
+        configuration_url=f"homeassistant://{PANEL_URL_PATH}" + (f"?home={entry.entry_id}" if name else "")
+        if shows_panel(entry)
         else None,
     )
 

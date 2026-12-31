@@ -96,11 +96,37 @@ folder, then restart Home Assistant.
    [Glow Statistics page](#the-glow-statistics-page), the `..._latest_reading` sensor or
    **Developer tools → Statistics** for progress.
 
+### More than one home
+
+To follow another home, such as a parent's, add the integration again with that home's Bright login
+(each home needs its own Bright account). It asks for a name, and keeps everything apart:
+
+* **Statistics:** the new home's IDs start with its name. *Mum's house* gets
+  `glow_statistics:mums_house_electricity_consumption`, `glow_statistics:mums_house_electricity_cost`
+  and so on. The first home's statistics, sensors and settings stay exactly as they are.
+* **Devices and sensors** carry the name too: *Mum's house Electricity*.
+* **The Glow Statistics page** gets a picker at the top. The Overview and the Settings are those of
+  the home you pick: its meters, tariff overrides, Bright login and activity log.
+* **Alerts** in Repairs, and Home Assistant's "log in again" prompt, say which home they are about.
+
+You can change a home's name later on the page (**Settings → This home**), the first home's too. That
+changes the names you see, not the statistic IDs, so the history goes on.
+
+The Energy dashboard is for one home: it adds up every grid and gas source in it. Leave the other
+homes' statistics out, and follow those on the Glow Statistics page or with a *Statistics graph* card.
+
+If you delete a home and add the same Bright account again, it carries on with its old statistics.
+Another account can't use a name whose statistics belong to an earlier home. Versions before 1.5.0
+know only one home: if you go back to one, it reports an error for the other homes instead of mixing
+their readings into the first.
+
 ## The Glow Statistics page
 
 The integration adds **Glow Statistics** to the sidebar. Every user can open it; only
 administrators see its Settings tab, which holds all of the integration's settings. Each Glow
 device's page in Home Assistant links to it, and **Configure** on the integration does too.
+
+With [more than one home](#more-than-one-home), choose the home at the top of the page.
 
 **Overview**
 
@@ -132,12 +158,13 @@ device's page in Home Assistant links to it, and **Configure** on the integratio
 
 **Settings** (administrators):
 
+* *This home* (with more than one, or once it has a name): the home's name.
 * *Checking Glow*:
   * *Refresh interval* (default 60 min). Glow receives DCC data a few times a day, so polling more
     often gains nothing.
   * *Look-back window* (default 10 days). Each refresh fetches and rewrites this many days.
   * *Backfill limit* (default 1830 days). The furthest back the first import looks.
-  * *Show this page in the sidebar* (default on).
+  * *Show this page in the sidebar* (default on). This goes for all homes.
 * *Meters* (with more than one): untick a meter to leave it out, such as an old "ghost" meter Glow
   still lists. It is no longer checked or counted on the Overview, and its device and sensors are
   removed. The other meters keep their names and statistics: *Gas (2)* stays *Gas (2)*. What was
@@ -150,7 +177,8 @@ device's page in Home Assistant links to it, and **Configure** on the integratio
 * *Bright login*: a new email address or password for the same Glow account. Glow checks it before
   it is saved, and the password is never shown. If Glow rejects the saved password, Home Assistant
   asks you to log in again; entering it here works too, even while the integration can't start.
-  To use a different Glow account, delete the integration and add it again.
+  To add another home, see [More than one home](#more-than-one-home). To use a different Glow
+  account instead of this one, delete the integration and add it again.
 
 Saving restarts the integration, which takes a few seconds.
 
@@ -280,6 +308,9 @@ meter's m³ by Glow. There is no m³ statistic. kWh is what UK suppliers bill.
     start_date: "2025-01-01"
   ```
 
+  With more than one home this re-imports all of them; choose a *Home* (`config_entry_id`) for just
+  one. The *Re-import* card on the page only does the home it shows.
+
 * To start completely fresh, delete the integration, remove the `glow_statistics:` statistics in
   **Developer tools → Statistics**, and add the integration again.
 
@@ -302,7 +333,8 @@ whole history once takes about one request per month of history.
 
 ## Troubleshooting
 
-* Download diagnostics from the integration's ⋮ menu. Credentials and resource IDs are redacted.
+* Download diagnostics from the integration's ⋮ menu. Credentials, resource IDs and
+  the home's name are redacted.
 * Debug logging:
 
   ```yaml
@@ -320,7 +352,7 @@ python3.14 -m venv .venv
 ```
 
 The tests use `pytest-homeassistant-custom-component` with fake Glowmarkt and Octopus APIs. They
-cover the config flow, Configure, backfill, late-data correction, Glow tariff and override costs
+cover the config flow, Configure, several homes, backfill, late-data correction, Glow tariff and override costs
 (time-of-day rates included), export earnings (fixed and Octopus Agile Outgoing), Energy dashboard
 validation, permission sensors and alerts, switched-off meters, and the Glow Statistics page: its
 figures, activity log, meter permissions, settings and Bright login (administrators only), device

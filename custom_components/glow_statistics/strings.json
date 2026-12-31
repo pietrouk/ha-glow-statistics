@@ -9,6 +9,13 @@
           "password": "Password"
         }
       },
+      "home": {
+        "title": "Name this home",
+        "description": "Glow Statistics is already set up for another home, so this one ({username}) needs a name, such as \"Mum's house\". It is shown on the Glow Statistics page, on the devices and in alerts.\n\nThis home's statistic IDs start with the name, for example glow_statistics:mums_house_electricity_consumption. You can change the name later, but the statistic IDs stay as they are now.",
+        "data": {
+          "home_name": "Name"
+        }
+      },
       "reauth_confirm": {
         "title": "Log in to Glow again",
         "description": "The Glowmarkt API rejected the saved password for {username}. Enter the current password.",
@@ -20,11 +27,13 @@
     "error": {
       "invalid_auth": "Glow rejected the email address or password.",
       "cannot_connect": "Cannot reach the Glowmarkt API. Try again later.",
-      "no_meters": "This Glow account has no electricity or gas consumption data."
+      "no_meters": "This Glow account has no electricity or gas consumption data.",
+      "invalid_name": "Enter a name with letters or numbers, up to 40 characters.",
+      "name_taken": "Another home already has that name.",
+      "name_used": "There are already statistics of another home under that name. Choose a different name."
     },
     "abort": {
       "already_configured": "This Glow account is already set up.",
-      "single_instance_allowed": "Glow Statistics is already set up.",
       "reauth_successful": "Logged in again.",
       "wrong_account": "That password belongs to a different Glow account."
     }
@@ -38,7 +47,7 @@
           "show_panel": "Show the Glow Statistics page in the sidebar"
         },
         "data_description": {
-          "show_panel": "The page is shown to every user; only administrators can change settings on it."
+          "show_panel": "The page is shown to every user; only administrators can change settings on it. With more than one home, this goes for all of them."
         }
       }
     }
@@ -82,6 +91,14 @@
     "permission_ended": {
       "title": "Glow's permission to read your {fuel} meter has ended",
       "description": "It ended on {date}, so Glow no longer gets your {fuel} readings and your statistics have stopped. Renew the permission in the Bright app.\n\nThis alert goes away once Glow reports the new date, which is checked once a day."
+    },
+    "permission_ending_home": {
+      "title": "Glow's permission to read the {fuel} meter at {home} ends on {date}",
+      "description": "After {date}, Glow stops getting the {fuel} readings of {home}, so its statistics stop too. Renew the permission in the Bright app, with that home's login.\n\nThis alert goes away once Glow reports the new date, which is checked once a day."
+    },
+    "permission_ended_home": {
+      "title": "Glow's permission to read the {fuel} meter at {home} has ended",
+      "description": "It ended on {date}, so Glow no longer gets the {fuel} readings of {home} and its statistics have stopped. Renew the permission in the Bright app, with that home's login.\n\nThis alert goes away once Glow reports the new date, which is checked once a day."
     }
   },
   "exceptions": {
@@ -104,6 +121,10 @@
         "end_date": {
           "name": "End date",
           "description": "Last UK day to fetch, inclusive. Leave blank to fetch up to now."
+        },
+        "config_entry_id": {
+          "name": "Home",
+          "description": "The home to re-import. Leave blank for all of them."
         }
       }
     }

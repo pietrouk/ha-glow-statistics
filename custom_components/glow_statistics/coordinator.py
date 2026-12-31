@@ -38,6 +38,7 @@ from .const import (
     TARIFF_TZ,
     Fuel,
 )
+from .homes import home_name, statistic_prefix
 from .octopus import OctopusClient, OctopusError
 from .statistics import (
     EPOCH,
@@ -127,6 +128,8 @@ class Stream:
     suffix: str  # "" for the first meter of a fuel, "_2", "_3", ... for further ones
     cost_resource: GlowResource | None = None  # Glow's half-hourly cost of this meter, in pence
     priced: bool = True  # export: only while an export override exists
+    prefix: str = ""  # what a further home's statistic IDs start with (see homes.py)
+    home: str = ""  # the home's name, if it has one
 
     @property
     def key(self) -> str:
@@ -136,7 +139,7 @@ class Stream:
     @property
     def energy_id(self) -> str:
         """Statistic ID of the kWh statistic."""
-        return f"{DOMAIN}:{self.fuel.stat_key}{self.suffix}"
+        return self._statistic_id(self.fuel.stat_key)
 
     @property
     def cost_id(self) -> str | None:
@@ -145,14 +148,21 @@ class Stream:
         if self.fuel.tariff_fuel is None or not self.priced:
             return None
         kind = "compensation" if self.fuel.export else "cost"
-        return f"{DOMAIN}:{self.fuel.key}_{kind}{self.suffix}"
+        return self._statistic_id(f"{self.fuel.key}_{kind}")
+
+    def _statistic_id(self, name: str) -> str:
+        return f"{DOMAIN}:{self.prefix}{'_' if self.prefix else ''}{name}{self.suffix}"
+
+    @property
+    def energy_name(self) -> str:
+        """Name of the kWh statistic: "Glow gas consumption", "Mum's house gas consumption (2)"."""
+        return f"{self.home or 'Glow'} {self.fuel.name}{self.label}"
 
     @property
     def cost_name(self) -> str:
         """Name of the GBP statistic."""
-        if self.fuel.export:
-            return f"Glow {self.fuel.name} earnings{self.label}"
-        return f"Glow {self.fuel.tariff_fuel} cost{self.label}"
+        name = f"{self.fuel.name} earnings" if self.fuel.export else f"{self.fuel.tariff_fuel} cost"
+        return f"{self.home or 'Glow'} {name}{self.label}"
 
     @property
     def label(self) -> str:
@@ -218,7 +228,9 @@ class GlowData:
     failed: dict[str, str] = field(default_factory=dict)  # stream key -> error
 
 
-def build_streams(resources: list[GlowResource], override_fuels: Collection[str] = ()) -> list[Stream]:
+def build_streams(
+    resources: list[GlowResource], override_fuels: Collection[str] = (), prefix: str = "", home: str = ""
+) -> list[Stream]:
     """Map Glow resources to the streams this integration imports.
 
     A meter priced by Glow is paired with the cost resource of the same classifier (plus
@@ -242,7 +254,8 @@ def build_streams(resources: list[GlowResource], override_fuels: Collection[str]
             ve_costs = [r for r in costs if r.ve_id == resource.ve_id]
             position = same_ve.index(resource)
             cost = ve_costs[position] if position < len(ve_costs) else None
-            streams.append(Stream(fuel, resource, "" if index == 0 else f"_{index + 1}", cost, priced))
+            suffix = "" if index == 0 else f"_{index + 1}"
+            streams.append(Stream(fuel, resource, suffix, cost, priced, prefix, home))
     return streams
 
 
@@ -275,11 +288,12 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
         resources: list[GlowResource],
     ) -> None:
         minutes = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        prefix = statistic_prefix(entry)
         super().__init__(
             hass,
             _LOGGER,
             config_entry=entry,
-            name=DOMAIN,
+            name=f"{DOMAIN}_{prefix}" if prefix else DOMAIN,
             update_interval=timedelta(minutes=minutes),
         )
         self.client = client
@@ -291,7 +305,10 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
         # ``streams``, so nothing asks Glow for them, but they keep their place in the numbering:
         # switching off "Gas" doesn't turn "Gas (2)" into "Gas".
         self.all_streams = build_streams(
-            resources, {o.get(OV_FUEL) for o in entry.options.get(CONF_OVERRIDES, [])}
+            resources,
+            {o.get(OV_FUEL) for o in entry.options.get(CONF_OVERRIDES, [])},
+            prefix,
+            home_name(entry),
         )
         excluded = set(entry.options.get(CONF_EXCLUDED, []))
         self.streams = [s for s in self.all_streams if s.resource.resource_id not in excluded]
@@ -560,6 +577,7 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
 
     def _update_permission_issues(self, permissions: dict[str, GlowConsent], now: datetime) -> None:
         """An alert in Repairs while a permission runs out soon or has ended; gone once renewed."""
+        home = home_name(self.config_entry)
         for fuel in CONSENT_FUELS.values():
             until = permissions[fuel].valid_until if fuel in permissions else None
             current = None
@@ -579,8 +597,9 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
                     issue_id,
                     is_fixable=False,
                     severity=ir.IssueSeverity.ERROR if kind == "ended" else ir.IssueSeverity.WARNING,
-                    translation_key=f"permission_{kind}",
-                    translation_placeholders={"fuel": fuel, "date": uk_date(until)},
+                    translation_key=f"permission_{kind}{'_home' if home else ''}",
+                    translation_placeholders={"fuel": fuel, "date": uk_date(until)}
+                    | ({"home": home} if home else {}),
                 )
 
     async def _async_check_consents(self) -> None:
@@ -800,8 +819,7 @@ class GlowCoordinator(DataUpdateCoordinator[GlowData]):
             return result
         end = max(hours)
         rows = build_rows(changes, write_start, end, base, 3)
-        name = f"Glow {stream.fuel.name}{stream.label}"
-        async_add_external_statistics(hass, energy_metadata(stream.energy_id, name), rows)
+        async_add_external_statistics(hass, energy_metadata(stream.energy_id, stream.energy_name), rows)
         result.rows_written = len(rows)
         result.window_start = write_start
         result.first_hour = min(first_stored, write_start) if first_stored else write_start

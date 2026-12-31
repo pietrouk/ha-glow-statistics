@@ -4,13 +4,15 @@ The page (``frontend/glow-panel.js``) is a small web component without dependenc
 Overview (the last 30 days' cost, a card per meter and the connection to Hildebrand Glow with its
 activity log) and,
 for administrators, Settings: every setting of the integration (Configure only links here), a
-re-import and the Bright login. It gets its data over four websocket commands:
+re-import and the Bright login. With more than one home, the page shows one at a time. It gets its
+data over five websocket commands, each for the home in ``entry_id``:
 
 * ``glow_statistics/overview``: the Overview (any user who can see the page);
 * ``glow_statistics/settings``: the options as they are, and the login's email (administrators);
 * ``glow_statistics/save_settings``: check and save the options, then reload (administrators);
 * ``glow_statistics/save_account``: check a new Bright login with Glow, save it, then reload
-  (administrators). A reload also ends Home Assistant's "log in again" prompt.
+  (administrators). A reload also ends Home Assistant's "log in again" prompt;
+* ``glow_statistics/save_home``: rename the home, then reload (administrators).
 
 The page layout and its "Connection to Hildebrand Glow" section follow the Overview and its
 "Link to Bright" section of david40i9's ha-glow-dcc integration (https://github.com/david40i9/ha-glow-dcc).
@@ -18,6 +20,7 @@ The page layout and its "Connection to Hildebrand Glow" section follow the Overv
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -36,6 +39,7 @@ from .const import (
     BACKFILL_DAYS_RANGE,
     CONF_BACKFILL_DAYS,
     CONF_EXCLUDED,
+    CONF_HOME_NAME,
     CONF_LOOKBACK_DAYS,
     CONF_OVERRIDES,
     CONF_SCAN_INTERVAL,
@@ -48,6 +52,16 @@ from .const import (
     SCAN_INTERVAL_RANGE,
 )
 from .coordinator import GlowConfigEntry, GlowCoordinator, join_words
+from .homes import (
+    async_check_name,
+    async_homes,
+    async_share_show_panel,
+    entry_title,
+    home_label,
+    home_name,
+    shows_panel,
+    statistic_prefix,
+)
 from .octopus import AGILE_OUTGOING, REGIONS
 from .overview import async_overview
 from .settings import SettingsError, check_options, current_options
@@ -62,42 +76,48 @@ PANEL_JS = Path(__file__).parent / "frontend" / "glow-panel.js"
 _STATIC_SERVED = f"{DOMAIN}_panel_static"
 # Set in hass.data while this integration's page is in the sidebar; only that page is removed.
 _PANEL_ADDED = f"{DOMAIN}_panel_added"
+_PANEL_LOCK = f"{DOMAIN}_panel_lock"
 
 
-def _loaded_entry(hass: HomeAssistant) -> GlowConfigEntry | None:
-    entries: list[GlowConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
+NOT_FOUND = "That home isn't set up any more. Reload this page."
+# Which home a command is about; the first one if it doesn't say.
+ENTRY_ID = {vol.Optional("entry_id"): str}
+
+
+def _home(hass: HomeAssistant, msg: dict[str, Any]) -> GlowConfigEntry | None:
+    """The home a command is about. None if it is gone: never another one in its place."""
+    entries = async_homes(hass)
+    if entry_id := msg.get("entry_id"):
+        return next((e for e in entries if e.entry_id == entry_id), None)
     return entries[0] if entries else None
 
 
-def _any_entry(hass: HomeAssistant) -> GlowConfigEntry | None:
-    entries = hass.config_entries.async_entries(DOMAIN)
-    return entries[0] if entries else None
+def _homes(hass: HomeAssistant) -> list[dict[str, str]]:
+    """The homes to choose from on the page."""
+    return [{"entry_id": e.entry_id, "name": home_label(e)} for e in async_homes(hass)]
 
 
 # ------------------------------------------------------------ websocket
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/overview"})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/overview", **ENTRY_ID})
 @websocket_api.async_response
 async def ws_overview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Send the Overview."""
-    entry = _loaded_entry(hass)
-    if entry is None:
-        any_entry = _any_entry(hass)
-        connection.send_result(
-            msg["id"],
-            {
-                "loaded": False,
-                "state": any_entry.state.value if any_entry else None,
-                "reason": any_entry.reason if any_entry else None,
-                "can_edit": connection.user.is_admin,
-            },
-        )
-        return
-    result = await async_overview(hass, entry)
+    """Send a home's Overview, or the first home's if the one asked for is gone."""
+    entry = _home(hass, msg) or _home(hass, {})
+    if entry is not None and entry.state is ConfigEntryState.LOADED:
+        result = await async_overview(hass, entry)
+    else:
+        result = {
+            "loaded": False,
+            "state": entry.state.value if entry else None,
+            "reason": entry.reason if entry else None,
+        }
     result["can_edit"] = connection.user.is_admin
+    result["entry_id"] = entry.entry_id if entry else None
+    result["homes"] = _homes(hass)
     connection.send_result(msg["id"], result)
 
 
@@ -117,21 +137,25 @@ async def _meters(coordinator: GlowCoordinator) -> list[dict[str, Any]]:
     ]
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/settings"})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/settings", **ENTRY_ID})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_settings(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Send the options as they are, with their limits."""
-    entry = _any_entry(hass)
+    entry = _home(hass, msg)
     if entry is None:
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, f"{NAME} is not set up.")
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, NOT_FOUND)
         return
     loaded = entry.state is ConfigEntryState.LOADED
     connection.send_result(
         msg["id"],
         {
+            "entry_id": entry.entry_id,
+            "homes": _homes(hass),
+            "home_name": home_name(entry),
+            "statistic_prefix": statistic_prefix(entry),
             "options": current_options(entry.options),
             "username": entry.data.get(CONF_USERNAME),
             "loaded": loaded,
@@ -171,7 +195,7 @@ def _changes(old: dict[str, Any], new: dict[str, Any], titles: dict[str, str]) -
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/save_settings", vol.Required("options"): dict}
+    {vol.Required("type"): f"{DOMAIN}/save_settings", vol.Required("options"): dict, **ENTRY_ID}
 )
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -179,9 +203,9 @@ async def ws_save_settings(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Check and save the options, then reload the integration so they take effect."""
-    entry = _any_entry(hass)
+    entry = _home(hass, msg)
     if entry is None:
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, f"{NAME} is not set up.")
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, NOT_FOUND)
         return
     loaded = entry.state is ConfigEntryState.LOADED
     streams = entry.runtime_data.all_streams if loaded else []
@@ -199,8 +223,45 @@ async def ws_save_settings(
             coordinator.activity.add(INFO, f"Settings changed on this page: {changed}.")
             await coordinator.activity.async_flush()
         hass.config_entries.async_update_entry(entry, options={**entry.options, **options})
+        async_share_show_panel(hass, entry, options[CONF_SHOW_PANEL])
         hass.config_entries.async_schedule_reload(entry.entry_id)
     connection.send_result(msg["id"], {"options": options, "reloading": bool(changed)})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/save_home", vol.Required("name"): str, **ENTRY_ID}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_save_home(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Rename a home, then reload it so its devices follow. Its statistic IDs stay as they are."""
+    entry = _home(hass, msg)
+    if entry is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, NOT_FOUND)
+        return
+    try:
+        name = async_check_name(hass, msg["name"], entry)
+    except SettingsError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    old = home_name(entry)
+    if name != old:
+        if entry.state is ConfigEntryState.LOADED:
+            coordinator = entry.runtime_data
+            coordinator.activity.add(INFO, f"This home is now called {name}.")
+            await coordinator.activity.async_flush()
+        username = entry.data[CONF_USERNAME]
+        # A title someone chose in Home Assistant stays.
+        automatic = entry.title == entry_title(username, old)
+        hass.config_entries.async_update_entry(
+            entry,
+            title=entry_title(username, name) if automatic else entry.title,
+            options={**entry.options, CONF_HOME_NAME: name},
+        )
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+    connection.send_result(msg["id"], {"name": name, "homes": _homes(hass), "reloading": name != old})
 
 
 LOGIN_ERRORS = {
@@ -210,7 +271,8 @@ LOGIN_ERRORS = {
 }
 WRONG_ACCOUNT = (
     "That login is for a different Glow account, whose readings would be mixed into these "
-    "statistics. To switch accounts, delete Glow Statistics and add it again with the other login."
+    "statistics. To add another home, add Glow Statistics again under Settings → Devices & services. "
+    "To switch accounts, delete Glow Statistics there first."
 )
 
 
@@ -219,6 +281,7 @@ WRONG_ACCOUNT = (
         vol.Required("type"): f"{DOMAIN}/save_account",
         vol.Required(CONF_USERNAME): vol.All(str, vol.Strip, vol.Length(min=1)),
         vol.Required(CONF_PASSWORD): vol.All(str, vol.Length(min=1)),
+        **ENTRY_ID,
     }
 )
 @websocket_api.require_admin
@@ -227,9 +290,9 @@ async def ws_save_account(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Check a new Bright login with Glow, save it and reload. The password is never sent back."""
-    entry = _any_entry(hass)
+    entry = _home(hass, msg)
     if entry is None:
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, f"{NAME} is not set up.")
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, NOT_FOUND)
         return
     username, password = msg[CONF_USERNAME], msg[CONF_PASSWORD]
     unique_id, errors = await validate_login(hass, username, password)
@@ -246,7 +309,7 @@ async def ws_save_account(
         await coordinator.activity.async_flush()
     hass.config_entries.async_update_entry(
         entry,
-        title=f"{NAME} ({username})",
+        title=entry_title(username, home_name(entry)),
         data={**entry.data, CONF_USERNAME: username, CONF_PASSWORD: password},
     )
     hass.config_entries.async_schedule_reload(entry.entry_id)
@@ -260,14 +323,21 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_settings)
     websocket_api.async_register_command(hass, ws_save_settings)
     websocket_api.async_register_command(hass, ws_save_account)
+    websocket_api.async_register_command(hass, ws_save_home)
 
 
 # --------------------------------------------------------------- sidebar
 
 
-def shows_panel(entry: GlowConfigEntry) -> bool:
-    """Whether the page should be in the sidebar (on unless turned off)."""
-    return bool(entry.options.get(CONF_SHOW_PANEL, True))
+async def async_update_sidebar(hass: HomeAssistant) -> None:
+    """Show the page while any home that isn't disabled wants it, else take it away."""
+    # Homes start at the same time, and the page can only be added once.
+    async with hass.data.setdefault(_PANEL_LOCK, asyncio.Lock()):
+        homes = hass.config_entries.async_entries(DOMAIN, include_ignore=False, include_disabled=False)
+        if any(shows_panel(entry) for entry in homes):
+            await async_show_panel(hass)
+        else:
+            async_hide_panel(hass)
 
 
 async def async_show_panel(hass: HomeAssistant) -> None:

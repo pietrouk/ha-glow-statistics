@@ -4,7 +4,7 @@
  * Overview: the last 30 days' energy cost, a card per meter, and the connection to Hildebrand Glow
  * (the connection itself, the meters' freshness and an activity log). Settings, for administrators:
  * every setting of the integration (its Configure dialog only links here), tariff overrides, a
- * re-import and the Bright login.
+ * re-import and the Bright login. With more than one home, a picker at the top says whose page it is.
  *
  * The Overview and its "Connection to Hildebrand Glow" section follow the Overview page and its
  * "Link to Bright" section of david40i9's ha-glow-dcc integration (https://github.com/david40i9/ha-glow-dcc). Thank you!
@@ -165,8 +165,10 @@ class GlowStatisticsPanel extends HTMLElement {
     this._logAll = false;
     this._signature = "";
     this._narrow = false;
+    this._home = this._homeInAddress(); // the chosen home's config entry; null is the first home
+    this._homes = [];
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${STYLE}</style>
-      <header class="toolbar"><ha-menu-button></ha-menu-button><h1>Glow Statistics</h1></header>
+      <header class="toolbar"><ha-menu-button></ha-menu-button><h1>Glow Statistics</h1><span class="home-picker"></span></header>
       <nav class="tabs" role="tablist" aria-label="Glow Statistics"></nav>
       <main class="content"><p class="message">Loading…</p></main>`;
   }
@@ -198,7 +200,13 @@ class GlowStatisticsPanel extends HTMLElement {
 
   set panel(_panel) {}
 
-  connectedCallback() { if (this._hass) this._schedule(); }
+  connectedCallback() {
+    if (!this._hass) return;
+    // Back on the page through a device's link, which names its home.
+    const home = this._homeInAddress();
+    if (home && home !== this._home) this._selectHome(home);
+    this._schedule();
+  }
 
   disconnectedCallback() { clearTimeout(this._timer); }
 
@@ -209,6 +217,47 @@ class GlowStatisticsPanel extends HTMLElement {
       if (this._tab === "overview" && document.visibilityState !== "hidden") await this._loadOverview();
       this._schedule();
     }, busy ? BUSY_REFRESH_MS : REFRESH_MS);
+  }
+
+  // ---------------------------------------------------------------- homes
+
+  _homeInAddress() { return new URLSearchParams(window.location.search).get("home"); }
+
+  /** A websocket command about one home. */
+  _call(command, home, data = {}) {
+    return this._hass.callWS({ type: `${DOMAIN}/${command}`, ...(home ? { entry_id: home } : {}), ...data });
+  }
+
+  _selectHome(home) {
+    this._home = home;
+    this._overview = null;
+    this._settings = null;
+    this._logAll = false;
+    this._signature = "";
+    // Kept in the address, so reloading the page stays with this home.
+    const url = new URL(window.location.href);
+    url.searchParams.set("home", home);
+    window.history.replaceState(window.history.state, "", url);
+    this._renderHomes();
+    this._message("Loading…");
+    if (this._tab === "overview") this._loadOverview();
+    else this._loadSettings();
+  }
+
+  /** The picker, only with more than one home. */
+  _renderHomes() {
+    const slot = this.shadowRoot.querySelector(".home-picker");
+    if (this._homes.length < 2) {
+      slot.replaceChildren();
+      return;
+    }
+    const current = this._home || this._homes[0].entry_id;
+    const key = JSON.stringify([this._homes, current]);
+    if (slot.firstChild && slot.dataset.key === key) return; // don't close it while it is open
+    slot.dataset.key = key;
+    slot.replaceChildren(el("select", {
+      "aria-label": "Home", onchange: (e) => this._selectHome(e.target.value),
+    }, this._homes.map((h) => el("option", { value: h.entry_id, selected: h.entry_id === current }, h.name))));
   }
 
   get _isAdmin() { return Boolean(this._hass.user && this._hass.user.is_admin); }
@@ -241,10 +290,17 @@ class GlowStatisticsPanel extends HTMLElement {
   // ------------------------------------------------------------- overview
 
   async _loadOverview() {
+    const home = this._home;
     try {
-      this._overview = await this._hass.callWS({ type: `${DOMAIN}/overview` });
+      const overview = await this._call("overview", home);
+      if (home !== this._home) return; // another home was chosen meanwhile
+      this._overview = overview;
+      this._homes = overview.homes || [];
+      // The chosen home was deleted: this is the first one's Overview.
+      if (home && overview.entry_id && overview.entry_id !== home) this._home = overview.entry_id;
+      this._renderHomes();
     } catch (err) {
-      if (this._tab === "overview") this._message(`The Glow Statistics page could not load its data: ${err && err.message ? err.message : err}`);
+      if (home === this._home && this._tab === "overview") this._message(`The Glow Statistics page could not load its data: ${err && err.message ? err.message : err}`);
       return;
     }
     if (this._tab === "overview") this._renderOverview();
@@ -541,11 +597,16 @@ class GlowStatisticsPanel extends HTMLElement {
   // ------------------------------------------------------------- settings
 
   async _loadSettings() {
+    const home = this._home;
     this._message("Loading…");
     try {
-      this._settings = await this._hass.callWS({ type: `${DOMAIN}/settings` });
+      const settings = await this._call("settings", home);
+      if (home !== this._home) return;
+      this._settings = settings;
+      this._homes = settings.homes || [];
+      this._renderHomes();
     } catch (err) {
-      this._message(`The settings could not be loaded: ${err && err.message ? err.message : err}`);
+      if (home === this._home && this._tab === "settings") this._message(`The settings could not be loaded: ${err && err.message ? err.message : err}`);
       return;
     }
     if (this._tab === "settings") this._renderSettings();
@@ -557,20 +618,24 @@ class GlowStatisticsPanel extends HTMLElement {
     return node;
   }
 
+  /**
+   * Redraw the settings with the outcome in the card that saved, unless another home's are shown by
+   * now. Everything is saved to the home whose settings (`s`) the card was drawn from.
+   */
+  _saved(s, card, text) {
+    if (this._settings !== s || this._tab !== "settings") return;
+    this._flash = { card, chip: chip("good", text) };
+    this._renderSettings();
+    this._flash = null;
+  }
+
   /** Save the options; on success redraw from what the server kept, else say what is wrong. */
-  async _save(options, card, statusNode) {
+  async _save(s, options, card, statusNode) {
     statusNode.replaceChildren(chip("info", "Saving…"));
     try {
-      const result = await this._hass.callWS({ type: `${DOMAIN}/save_settings`, options });
-      this._settings.options = result.options;
-      this._flash = {
-        card,
-        chip: result.reloading
-          ? chip("good", "Saved. Glow Statistics is restarting with the new settings.")
-          : chip("good", "Nothing changed."),
-      };
-      if (this._tab === "settings") this._renderSettings();
-      this._flash = null;
+      const result = await this._call("save_settings", s.entry_id, { options });
+      s.options = result.options;
+      this._saved(s, card, result.reloading ? "Saved. Glow Statistics is restarting with the new settings." : "Nothing changed.");
     } catch (err) {
       statusNode.replaceChildren(chip("error", err && err.message ? err.message : String(err)));
     }
@@ -582,13 +647,45 @@ class GlowStatisticsPanel extends HTMLElement {
     if (!s.loaded) {
       view.append(el("p", { class: "message" }, "Glow Statistics isn't running at the moment. You can still change its settings."));
     }
-    const cards = [this._generalCard(s), this._metersSwitchCard(s), this._overridesCard(s), this._reimportCard(s)]
+    const cards = [this._homeCard(s), this._generalCard(s), this._metersSwitchCard(s), this._overridesCard(s), this._reimportCard(s)]
       .filter(Boolean);
     // When it isn't running, the login is the likeliest thing to fix.
     if (s.loaded) cards.push(this._loginCard(s));
     else cards.unshift(this._loginCard(s));
     view.append(...cards);
     this._content(view);
+  }
+
+  /** The home's name: once there is another home, or if it has one. */
+  _homeCard(s) {
+    if (!s.home_name && (s.homes || []).length < 2) return null;
+    const status = this._status("home");
+    const input = el("input", { id: "home_name", type: "text", maxlength: 40, required: true, autocomplete: "off", value: s.home_name || "" });
+    const form = el("form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        status.replaceChildren(chip("info", "Saving…"));
+        try {
+          const result = await this._call("save_home", s.entry_id, { name: input.value });
+          s.home_name = result.name;
+          s.homes = result.homes;
+          this._homes = result.homes;
+          this._renderHomes();
+          this._saved(s, "home", result.reloading ? "Saved. Glow Statistics is restarting with the new name." : "Nothing changed.");
+        } catch (err) {
+          status.replaceChildren(chip("error", err && err.message ? err.message : String(err)));
+        }
+      },
+    },
+    el("div", { class: "fields" }, el("div", { class: "field" }, el("label", { for: "home_name" }, "Name"), input)),
+    el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Save name"), status));
+    return el("article", { class: "card", id: "home" },
+      el("h3", {}, "This home"),
+      el("p", { class: "sub" }, "The name is shown on this page, on the home's devices and in alerts. ",
+        s.statistic_prefix
+          ? `Its statistic IDs keep starting with ${DOMAIN}:${s.statistic_prefix}_, whatever the name.`
+          : `Its statistic IDs stay as they are, such as ${DOMAIN}:electricity_consumption.`),
+      form);
   }
 
   _loginCard(s) {
@@ -602,11 +699,9 @@ class GlowStatisticsPanel extends HTMLElement {
         button.disabled = true;
         status.replaceChildren(chip("info", "Checking the login with Glow…"));
         try {
-          const result = await this._hass.callWS({ type: `${DOMAIN}/save_account`, username, password });
-          this._settings.username = result.username;
-          this._flash = { card: "login", chip: chip("good", "Saved. Glow Statistics is restarting with the new login.") };
-          if (this._tab === "settings") this._renderSettings();
-          this._flash = null;
+          const result = await this._call("save_account", s.entry_id, { username, password });
+          s.username = result.username;
+          this._saved(s, "login", "Saved. Glow Statistics is restarting with the new login.");
         } catch (err) {
           status.replaceChildren(chip("error", err && err.message ? err.message : String(err)));
         } finally {
@@ -622,7 +717,7 @@ class GlowStatisticsPanel extends HTMLElement {
     el("div", { class: "actions" }, button, status));
     return el("article", { class: "card", id: "login" },
       el("h3", {}, "Bright login"),
-      el("p", { class: "sub" }, "The email address and password you use for the Bright app. Glow checks them before they are saved. The password stays in Home Assistant and is never shown here. To switch to a different Glow account, delete Glow Statistics and add it again."),
+      el("p", { class: "sub" }, "The email address and password you use for the Bright app. Glow checks them before they are saved. The password stays in Home Assistant and is never shown here. To add another home, add Glow Statistics again under Settings → Devices & services. To switch to a different Glow account, delete Glow Statistics there first."),
       form);
   }
 
@@ -642,8 +737,8 @@ class GlowStatisticsPanel extends HTMLElement {
       onsubmit: async (e) => {
         e.preventDefault();
         const value = (id) => form.querySelector(`#${id}`).value;
-        await this._save({
-          ...this._settings.options,
+        await this._save(s, {
+          ...s.options,
           scan_interval: value("scan_interval"),
           lookback_days: value("lookback_days"),
           backfill_days: value("backfill_days"),
@@ -660,7 +755,7 @@ class GlowStatisticsPanel extends HTMLElement {
     el("label", { class: "check" },
       el("input", { id: "show_panel", type: "checkbox", checked: o.show_panel }),
       el("span", {}, "Show this page in the sidebar. ",
-        el("span", { class: "small" }, "To bring it back after hiding it, use Configure on the integration."))),
+        el("span", { class: "small" }, `${(s.homes || []).length > 1 ? "This goes for all homes. " : ""}To bring it back after hiding it, use Configure on the integration.`))),
     el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Save"), status));
     return el("article", { class: "card" },
       el("h3", {}, "Checking Glow"),
@@ -683,7 +778,7 @@ class GlowStatisticsPanel extends HTMLElement {
         const off = boxes.filter((box) => !box.checked).map((box) => box.value);
         // Keep a switched-off meter that Glow doesn't list at the moment.
         const list = [...excluded.filter((id) => !known.has(id)), ...off];
-        await this._save({ ...this._settings.options, excluded_meters: list }, "meters", status);
+        await this._save(s, { ...s.options, excluded_meters: list }, "meters", status);
       },
     },
     meters.map((m, i) => el("label", { class: "check" }, boxes[i],
@@ -701,7 +796,7 @@ class GlowStatisticsPanel extends HTMLElement {
     const f = this._fmt;
     const overrides = s.options.tariff_overrides || [];
     const status = this._status("overrides");
-    const saveOverrides = (list) => this._save({ ...this._settings.options, tariff_overrides: list }, "overrides", status);
+    const saveOverrides = (list) => this._save(s, { ...s.options, tariff_overrides: list }, "overrides", status);
     const dayText = (iso) => f.date(new Date(`${iso}T12:00:00Z`));
     const table = overrides.length ? el("div", { class: "table-wrap" }, el("table", { class: "stacked" },
       el("thead", {}, el("tr", {},
@@ -813,7 +908,7 @@ class GlowStatisticsPanel extends HTMLElement {
       table, el("h4", {}, "Add an override"), form, status);
   }
 
-  _reimportCard() {
+  _reimportCard(s) {
     const status = el("div", { class: "status", role: "status" });
     const button = el("button", { type: "submit", class: "primary" }, "Re-import");
     const form = el("form", {
@@ -824,7 +919,9 @@ class GlowStatisticsPanel extends HTMLElement {
         button.disabled = true;
         status.replaceChildren(chip("info", "Re-importing… this can take a few minutes for a long range."));
         try {
-          await this._hass.callService(DOMAIN, "reimport", end ? { start_date: start, end_date: end } : { start_date: start });
+          await this._hass.callService(DOMAIN, "reimport", {
+            start_date: start, ...(end ? { end_date: end } : {}), config_entry_id: s.entry_id,
+          });
           status.replaceChildren(chip("good", "Done. The statistics are rewritten from that date."));
         } catch (err) {
           status.replaceChildren(chip("error", `${err && err.message ? err.message : err} Run it again with the same dates to continue where it stopped.`));
@@ -857,7 +954,9 @@ const STYLE = `
   background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff);
   border-bottom: var(--app-header-border-bottom, none); box-sizing: border-box;
 }
-.toolbar h1 { font-size: 20px; font-weight: 400; margin: 0; }
+.toolbar h1 { font-size: 20px; font-weight: 400; margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-picker { flex: 0 1 auto; min-width: 0; }
+.home-picker select { max-width: min(100%, 45vw); text-overflow: ellipsis; }
 .tabs {
   display: flex; gap: 4px; padding: 0 12px; background: var(--app-header-background-color, var(--primary-color));
   border-bottom: 1px solid var(--divider-color);

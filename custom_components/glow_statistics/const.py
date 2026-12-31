@@ -27,6 +27,8 @@ CONF_BACKFILL_DAYS: Final = "backfill_days"
 CONF_OVERRIDES: Final = "tariff_overrides"
 CONF_SHOW_PANEL: Final = "show_panel"
 CONF_EXCLUDED: Final = "excluded_meters"  # Glow resource IDs of the meters switched off
+CONF_HOME_NAME: Final = "home_name"  # option: the home's name (see homes.py)
+CONF_STATISTIC_PREFIX: Final = "statistic_prefix"  # data: what a further home's statistic IDs start with
 PANEL_URL_PATH: Final = "glow-statistics"  # the page's address: /glow-statistics
 
 DEFAULT_SCAN_INTERVAL: Final = 60  # minutes
@@ -44,6 +46,7 @@ BACKFILL_EMPTY_WINDOWS: Final = 3
 SERVICE_REIMPORT: Final = "reimport"
 ATTR_START_DATE: Final = "start_date"
 ATTR_END_DATE: Final = "end_date"
+ATTR_CONFIG_ENTRY_ID: Final = "config_entry_id"
 
 
 @dataclass(frozen=True, slots=True)

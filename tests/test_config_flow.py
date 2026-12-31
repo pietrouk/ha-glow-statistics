@@ -29,7 +29,11 @@ async def test_user_flow(hass: HomeAssistant, fake_glow: FakeGlow) -> None:
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDS)
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    # The first home is stored as it always was, so older versions can still load it.
     assert result["data"] == CREDS
+    assert result["options"] == {}
+    assert result["title"] == "Glow Statistics (me@example.com)"
+    assert result["result"].version == 1
     assert result["result"].unique_id == "acc-1"
 
 
@@ -53,13 +57,14 @@ async def test_user_flow_errors(hass: HomeAssistant, fake_glow: FakeGlow, setup,
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
-async def test_single_instance(
+async def test_same_account_twice(
     hass: HomeAssistant, fake_glow: FakeGlow, config_entry: MockConfigEntry
 ) -> None:
     config_entry.add_to_hass(hass)
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDS)
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "single_instance_allowed"
+    assert result["reason"] == "already_configured"
 
 
 async def test_reauth(hass: HomeAssistant, fake_glow: FakeGlow, config_entry: MockConfigEntry) -> None:

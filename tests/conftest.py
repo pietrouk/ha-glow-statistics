@@ -105,6 +105,19 @@ def auto_enable_custom_integrations(recorder_mock, enable_custom_integrations) -
 
 
 @pytest.fixture(autouse=True)
+def no_deprecated_calls(caplog: pytest.LogCaptureFixture) -> Generator[None]:
+    """Fail when Home Assistant warns that the integration uses something it is dropping."""
+    yield
+    warnings = [
+        record.getMessage()
+        for when in ("setup", "call")
+        for record in caplog.get_records(when)
+        if record.name == "homeassistant.helpers.frame" and f"'{DOMAIN}'" in record.getMessage()
+    ]
+    assert not warnings, warnings
+
+
+@pytest.fixture(autouse=True)
 def no_pause() -> Generator[None]:
     """Skip the politeness pause between API requests."""
     with patch("custom_components.glow_statistics.coordinator.REQUEST_PAUSE", 0):

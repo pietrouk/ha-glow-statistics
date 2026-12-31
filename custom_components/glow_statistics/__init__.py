@@ -109,7 +109,9 @@ def _remove_excluded_devices(
     """
     registry = dr.async_get(hass)
     for stream in coordinator.excluded:
-        device = registry.async_get_device(identifiers={(DOMAIN, f"{entry.unique_id}_{stream.key}")})
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, f"{entry.unique_id}_{stream.key}"), entry.entry_id
+        )
         if device is not None:
             registry.async_remove_device(device.id)
 

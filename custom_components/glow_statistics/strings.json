@@ -69,6 +69,42 @@
       "cost_today": {
         "name": "Cost today"
       },
+      "consumption_yesterday": {
+        "name": "Consumption yesterday"
+      },
+      "consumption_last_30_days": {
+        "name": "Consumption last 30 days"
+      },
+      "consumption_last_month": {
+        "name": "Consumption last month"
+      },
+      "cost_yesterday": {
+        "name": "Cost yesterday"
+      },
+      "cost_last_30_days": {
+        "name": "Cost last 30 days"
+      },
+      "cost_last_month": {
+        "name": "Cost last month"
+      },
+      "export_yesterday": {
+        "name": "Yesterday"
+      },
+      "export_last_30_days": {
+        "name": "Last 30 days"
+      },
+      "export_last_month": {
+        "name": "Last month"
+      },
+      "export_earnings_yesterday": {
+        "name": "Earnings yesterday"
+      },
+      "export_earnings_last_30_days": {
+        "name": "Earnings last 30 days"
+      },
+      "export_earnings_last_month": {
+        "name": "Earnings last month"
+      },
       "unit_rate": {
         "name": "Unit rate"
       },

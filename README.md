@@ -27,6 +27,9 @@ also adds a few sensors for cards and automations:
 | --- | --- | --- |
 | `sensor.glow_statistics_<fuel>_consumption_today` | kWh Glow has for today (UK day) so far | energy / `total`, `last_reset` = UK midnight |
 | `sensor.glow_statistics_<fuel>_cost_today` | today's cost incl. standing charge | monetary / `total`, `last_reset` = UK midnight |
+| `sensor.glow_statistics_<fuel>_consumption_yesterday`, `..._cost_yesterday` | yesterday's kWh, and its cost incl. standing charge | energy, monetary / none |
+| `sensor.glow_statistics_<fuel>_consumption_last_30_days`, `..._cost_last_30_days` | the same for the 30 full UK days up to yesterday | energy, monetary / none |
+| `sensor.glow_statistics_<fuel>_consumption_last_month`, `..._cost_last_month` | the same for the previous calendar month | energy, monetary / none |
 | `sensor.glow_statistics_<fuel>_unit_rate` | unit rate in use today (GBP/kWh) | `measurement` |
 | `sensor.glow_statistics_<fuel>_standing_charge` | standing charge in use today (GBP/day) | `measurement` |
 | `sensor.glow_statistics_<fuel>_latest_reading` | end of the newest half-hour Glow has | timestamp (diagnostic) |
@@ -34,7 +37,16 @@ also adds a few sensors for cards and automations:
 
 The export meter has `sensor.glow_statistics_electricity_export_today` (kWh exported today) and,
 with an export override, `..._export_earnings_today` (money earned today) and `..._export_rate`
-(the export rate in force). Export has no standing charge.
+(the export rate in force). For the past periods it has `..._export_yesterday`,
+`..._export_last_30_days` and `..._export_last_month`, and with an export override
+`..._export_earnings_yesterday` and so on. Export has no standing charge.
+
+The sensors for yesterday, the last 30 days and last month show the same figures as the
+[Overview](#the-glow-statistics-page). They are worked out again after each import, so late readings
+are added, and move on at UK midnight. Readings often arrive a day late: until they are all there,
+the `complete` attribute is `false`. `first_day`, `last_day` and `days_with_readings` say what a
+total covers. For charts and the Energy dashboard, use the statistics above: these totals also go
+down, so Home Assistant keeps no long-term statistics of them.
 
 Glow can only read your meters while your permission lasts. From 30 days before it ends, the
 integration also shows an alert under **Settings → Repairs**, and another once it has ended. Renew
@@ -130,17 +142,18 @@ With [more than one home](#more-than-one-home), choose the home at the top of th
 
 **Overview**
 
-* *Energy cost, last 30 days*: what the 30 full UK days up to yesterday cost, electricity and gas
-  together, standing charges included, less what you earned from export (with an export override).
-  It says *Complete* once Glow has readings from after yesterday, and *Yesterday still arriving*
-  before then. A meter with readings on only some of the 30 days (a short history, or readings that
-  stopped) is flagged.
+* *Energy cost*: what electricity and gas cost together, standing charges included, less what you
+  earned from export (with an export override). The switch at the top right chooses the period: the
+  *Last 30 days* (the 30 full UK days up to yesterday) or *Last month* (the previous calendar month).
+  Your browser remembers the choice. It says *Complete* once Glow has readings from after the
+  period's last day, and that readings are still arriving before then. A meter with readings on only
+  some of the days (a short history, or readings that stopped) is flagged.
 * A card per meter, headed by its share of that total and its kWh; export earnings count as a
   minus. Export without an override shows only its kWh, and so does a home's only meter, as the
   total is already its cost. Below that are yesterday and today so far, each with its cost (or, for
   export, the money earned), and the unit rate and standing charge in use now, and whether they come
-  from Glow or your override. Yesterday is compared with the average of the 7 days before. A meter
-  with no readings for over 3 days shows a note instead.
+  from Glow or your override. Once yesterday is complete, it is compared with the average day of the
+  chosen period. A meter with no readings for over 3 days shows a note instead.
 
 **Connection to Hildebrand Glow**
 
@@ -353,11 +366,11 @@ python3.14 -m venv .venv
 ```
 
 The tests use `pytest-homeassistant-custom-component` with fake Glowmarkt and Octopus APIs. They
-cover the config flow, Configure, several homes, backfill, late-data correction, Glow tariff and override costs
-(time-of-day rates included), export earnings (fixed and Octopus Agile Outgoing), Energy dashboard
-validation, permission sensors and alerts, switched-off meters, and the Glow Statistics page: its
-figures, activity log, meter permissions, settings and Bright login (administrators only), device
-links and sidebar entry.
+cover the config flow, Configure, several homes, the sensors for past periods, backfill, late-data
+correction, Glow tariff and override costs (time-of-day rates included), export earnings (fixed and
+Octopus Agile Outgoing), Energy dashboard validation, permission sensors and alerts, switched-off
+meters, and the Glow Statistics page: its figures, activity log, meter permissions, settings and
+Bright login (administrators only), device links and sidebar entry.
 
 ## Credits
 

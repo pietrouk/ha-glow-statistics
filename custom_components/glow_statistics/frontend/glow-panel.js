@@ -25,7 +25,10 @@ const METERS = {
   gas: { icon: "mdi:fire", glyph: "▲", color: "var(--energy-gas-color, #8e021b)" },
 };
 const FUEL_NAMES = { electricity: "Electricity", gas: "Gas", export: "Export" }; // tariff override fuels
-const PERIOD_DAYS = 30; // the Overview's totals cover the 30 full UK days up to yesterday
+// What the Overview's totals cover: the 30 full UK days up to yesterday, or the last calendar month.
+const PERIODS = { last_30_days: "Last 30 days", last_month: "Last month" };
+const PERIOD_KEY = "glow-statistics-period"; // the choice, kept in the browser
+const COMPARE_DAYS = 7; // days with readings a period needs before yesterday is compared with its average
 const CHIP_MARK = { good: "✓", warning: "!", error: "×", info: "i" };
 const STATE_CHIP = {
   arriving: ["good", "Arriving"],
@@ -86,6 +89,13 @@ function timeRatesText(f, bands) {
   return bands.map((b) => `${f.pence(Number(b.unit_rate))} ${b.from}\u2060–\u2060${b.to}`).join(", ");
 }
 
+function storedPeriod() {
+  try {
+    const period = localStorage.getItem(PERIOD_KEY);
+    return Object.hasOwn(PERIODS, period) ? period : "last_30_days";
+  } catch { return "last_30_days"; } // the browser keeps nothing for this site
+}
+
 /** A calendar day ("2026-12-18") as a time on that day in any UK-ish time zone, for Fmt.day. */
 function dayDate(isoDay) {
   return new Date(`${isoDay}T12:00:00Z`);
@@ -100,6 +110,8 @@ class Fmt {
     this._clock = new Intl.DateTimeFormat(this.lang, opts({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
     this._day = new Intl.DateTimeFormat(this.lang, opts({ day: "numeric", month: "short" }));
     this._dayYear = new Intl.DateTimeFormat(this.lang, opts({ day: "numeric", month: "short", year: "numeric" }));
+    this._month = new Intl.DateTimeFormat(this.lang, opts({ month: "long" }));
+    this._monthYear = new Intl.DateTimeFormat(this.lang, opts({ month: "long", year: "numeric" }));
     this._gbp = new Intl.NumberFormat(this.lang, { style: "currency", currency: "GBP" });
   }
 
@@ -112,6 +124,8 @@ class Fmt {
   }
 
   date(date) { return this._dayYear.format(date); }
+  month(date) { return this._month.format(date); }
+  monthYear(date) { return this._monthYear.format(date); }
 
   /** "13:00 today", "13:00 yesterday", "13:00 on 4 Dec". */
   when(date) {
@@ -166,6 +180,7 @@ class GlowStatisticsPanel extends HTMLElement {
     this._narrow = false;
     this._home = this._homeInAddress(); // the chosen home's config entry; null is the first home
     this._homes = [];
+    this._period = storedPeriod();
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${STYLE}</style>
       <header class="toolbar"><ha-menu-button></ha-menu-button><h1>Glow Statistics</h1><span class="home-picker"></span></header>
       <nav class="tabs" role="tablist" aria-label="Glow Statistics"></nav>
@@ -360,52 +375,95 @@ class GlowStatisticsPanel extends HTMLElement {
   }
 
   /**
-   * The energy cost of the last 30 full UK days (to yesterday), less what export earned once an
-   * export override prices it. Each meter's share of it heads its card (see _month).
+   * The energy cost of the chosen period, less what export earned once an export override prices
+   * it. Each meter's share of it heads its card (see _share).
    */
   _hero(meters) {
     const f = this._fmt;
     if (!meters.length) return null;
-    const label = el("span", { class: "label" }, "Energy cost, last 30 days");
-    const withData = meters.filter((m) => m.last_30_days && m.last_30_days.days > 0);
+    const month = this._period === "last_month";
+    const hero = (figure, ...below) => el("section", { class: "hero" },
+      el("div", { class: "hero-top" },
+        el("div", { class: "total" },
+          el("span", { class: "label" }, `Energy cost, ${PERIODS[this._period].toLowerCase()}`),
+          el("span", { class: "figure" }, figure)),
+        this._periodSwitch()),
+      below);
+    const totals = meters.map((m) => m[this._period]);
+    const withData = meters.filter((m) => m[this._period].days > 0);
+    const first = dayDate(totals[0].first);
     if (!withData.length) {
-      return el("section", { class: "hero" }, label, el("span", { class: "figure" }, "—"),
-        el("span", { class: "sub" }, "Waiting for readings from Glow."));
+      return hero("—", el("span", { class: "sub" },
+        month ? `No readings in ${f.monthYear(first)}.` : "Waiting for readings from Glow."));
     }
-    const period = withData[0].last_30_days;
-    const costs = withData.filter((m) => m.kind !== "export").map((m) => m.last_30_days.cost).filter((c) => c !== null);
-    const earned = withData.filter((m) => m.kind === "export").map((m) => m.last_30_days.cost).filter((c) => c !== null);
+    const priced = (exported) => withData
+      .filter((m) => (m.kind === "export") === exported)
+      .map((m) => m[this._period].cost).filter((c) => c !== null);
+    const costs = priced(false);
+    const earned = priced(true);
     const sum = (values) => values.reduce((a, b) => a + b, 0);
-    const notes = [`${f.day(dayDate(period.first))} to ${f.day(dayDate(period.last))}, including standing charges${earned.length ? ", less export earnings" : ""}`];
+    const days = month ? f.monthYear(first) : `${f.day(first)} to ${f.day(dayDate(totals[0].last))}`;
+    const notes = [`${days}, including standing charges${earned.length ? ", less export earnings" : ""}`];
     for (const m of meters) {
-      const days = m.last_30_days ? m.last_30_days.days : 0;
-      if (!days) notes.push(`no ${m.title.toLowerCase()} readings`);
-      else if (days < PERIOD_DAYS) notes.push(`${m.title.toLowerCase()} has readings on ${days} of the ${PERIOD_DAYS} days`);
+      const p = m[this._period];
+      if (!p.days) notes.push(`no ${m.title.toLowerCase()} readings`);
+      else if (p.days < p.length) notes.push(`${m.title.toLowerCase()} has readings on ${p.days} of the ${p.length} days`);
     }
-    const complete = withData.every((m) => m.yesterday.complete);
-    return el("section", { class: "hero" },
-      label,
-      el("span", { class: "figure" }, costs.length ? f.gbp(sum(costs) - sum(earned)) : "—"),
+    const complete = withData.every((m) => m[this._period].complete);
+    return hero(costs.length ? f.gbp(sum(costs) - sum(earned)) : "—",
       el("div", { class: "row" },
-        complete ? chip("good", "Complete") : chip("info", "Yesterday still arriving"),
+        complete ? chip("good", "Complete") : chip("info", month ? "Still arriving" : "Yesterday still arriving"),
         el("span", { class: "sub" }, notes.join("; "))));
+  }
+
+  /** "Last 30 days | Last month", for the total and every card's share of it. */
+  _periodSwitch() {
+    return el("div", { class: "switch", role: "group", "aria-label": "Period" },
+      Object.entries(PERIODS).map(([period, name]) => el("button", {
+        type: "button", "data-period": period, "aria-pressed": String(period === this._period),
+        onclick: () => this._selectPeriod(period),
+      }, name)));
+  }
+
+  _selectPeriod(period) {
+    if (period === this._period) return;
+    this._period = period;
+    try { localStorage.setItem(PERIOD_KEY, period); } catch { /* it lasts until the page closes */ }
+    this._renderOverview();
+    this.shadowRoot.querySelector(`.switch [data-period="${period}"]`).focus();
   }
 
   /**
    * The meter's share of the total at the top, as the headline of its card: what it cost, or what
    * export took off the bill. Without a price, or when the total is this meter's alone, it is kWh.
    */
-  _month(meter) {
+  _share(meter) {
     const f = this._fmt;
-    const p = meter.last_30_days;
-    if (!p || !p.days) return null;
+    const p = meter[this._period];
+    if (!p.days) return null;
     const exported = meter.kind === "export";
     const priced = p.cost !== null;
     const money = priced && this._overview.meters.length > 1;
-    return el("div", { class: "month" },
+    const when = this._period === "last_month" ? f.month(dayDate(p.first)) : "last 30 days";
+    return el("div", { class: "share" },
       el("span", { class: "amount" }, money ? f.gbp(exported ? -p.cost : p.cost) : this._kwh(p.kwh)),
-      el("span", { class: "small" }, [money ? f.kwh(p.kwh) : null, priced ? null : "no price", "last 30 days"].filter(Boolean).join(" · ")),
-      p.days < PERIOD_DAYS ? el("span", { class: "small" }, `Readings on ${p.days} of the ${PERIOD_DAYS} days`) : null);
+      el("span", { class: "small" }, [money ? f.kwh(p.kwh) : null, priced ? null : "no price", when].filter(Boolean).join(" · ")),
+      p.days < p.length ? el("span", { class: "small" }, `Readings on ${p.days} of the ${p.length} days`) : null);
+  }
+
+  /** Yesterday against the chosen period's average day, once yesterday has all its readings. */
+  _trend(meter) {
+    const y = meter.yesterday;
+    const p = meter[this._period];
+    if (!y.complete || y.kwh === null || p.days < COMPARE_DAYS || !p.kwh) return null;
+    const average = p.kwh / p.days;
+    const pct = Math.round(((y.kwh - average) / average) * 100);
+    const name = this._period === "last_month" ? `${this._fmt.month(dayDate(p.first))} average` : "30-day average";
+    if (pct === 0) return el("span", { class: "trend" }, `same as the ${name}`);
+    const up = pct > 0;
+    // More use costs more; more export earns more.
+    const good = meter.kind === "export" ? up : !up;
+    return el("span", { class: `trend ${good ? "better" : "worse"}` }, `${up ? "▲" : "▼"} ${Math.abs(pct)}% vs ${name}`);
   }
 
   /** A figure with a small unit, so three fit side by side in a meter card. */
@@ -424,7 +482,7 @@ class GlowStatisticsPanel extends HTMLElement {
       el("span", { class: "badge", style: `background:${style.color}` },
         customElements.get("ha-icon") ? el("ha-icon", { icon: style.icon }) : style.glyph),
       el("h3", {}, meter.title, meter.subtitle ? el("span", { class: "sub" }, ` · ${meter.subtitle}`) : null));
-    const card = el("article", { class: "card meter", style: `--accent:${style.color}` }, head, this._month(meter) || "");
+    const card = el("article", { class: "card meter", style: `--accent:${style.color}` }, head, this._share(meter) || "");
 
     let status;
     if (meter.state === "waiting") status = chip("info", "Waiting for the first import");
@@ -444,19 +502,9 @@ class GlowStatisticsPanel extends HTMLElement {
     const y = meter.yesterday;
     const exported = meter.kind === "export";
     const stats = el("div", { class: "stats" });
-    let trend = null;
-    if (y.kwh !== null && meter.week_before_kwh) {
-      const pct = Math.round(((y.kwh - meter.week_before_kwh) / meter.week_before_kwh) * 100);
-      const up = pct > 0;
-      // More use costs more; more export earns more.
-      const good = exported ? up : !up;
-      trend = pct === 0
-        ? el("span", { class: "trend" }, "same as the 7 days before")
-        : el("span", { class: `trend ${good ? "better" : "worse"}` }, `${up ? "▲" : "▼"} ${Math.abs(pct)}% vs the 7 days before`);
-    }
     stats.append(this._stat(exported ? "Exported yesterday" : "Used yesterday", this._kwh(y.kwh),
       y.cost === null ? null : exported ? `${f.gbp(y.cost)} earned` : `${f.gbp(y.cost)} incl. standing charge`,
-      trend, y.kwh === null ? null : (y.complete ? "Complete" : "Still arriving")));
+      this._trend(meter), y.kwh === null ? null : (y.complete ? "Complete" : "Still arriving")));
 
     const today = num(this._state(meter, "consumption_today"));
     const costToday = num(this._state(meter, "cost_today"));
@@ -974,6 +1022,14 @@ h4 { font-size: 14px; font-weight: 500; margin: 16px 0 8px; }
 .small { display: block; margin-top: 2px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hero { display: flex; flex-direction: column; gap: 6px; }
+.hero-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
+.total { display: flex; flex-direction: column; gap: 6px; }
+.switch { display: inline-flex; padding: 2px; border: 1px solid var(--divider-color); border-radius: 999px; }
+.switch button {
+  appearance: none; border: 0; background: none; color: var(--secondary-text-color); font: inherit; font-size: 13px;
+  font-weight: 500; line-height: 20px; padding: 4px 12px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+}
+.switch button[aria-pressed="true"] { background: var(--primary-color); color: var(--text-primary-color, #fff); }
 .hero .label { color: var(--secondary-text-color); }
 .hero .figure { font-size: 48px; font-weight: 500; line-height: 1.1; }
 .card {
@@ -988,8 +1044,8 @@ h4 { font-size: 14px; font-weight: 500; margin: 16px 0 8px; }
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px;
   color: #fff; flex: none; --mdc-icon-size: 20px; font-weight: 700;
 }
-.month { display: flex; flex-direction: column; margin-bottom: 12px; }
-.month .amount { font-size: 28px; font-weight: 500; line-height: 1.2; }
+.share { display: flex; flex-direction: column; margin-bottom: 12px; }
+.share .amount { font-size: 28px; font-weight: 500; line-height: 1.2; }
 /* The price per kWh is the widest of the three. */
 .stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px 12px; margin-top: 14px; }
 /* Each stat spans three rows of the card's grid, so labels, figures and notes line up across a row. */
@@ -998,7 +1054,7 @@ h4 { font-size: 14px; font-weight: 500; margin: 16px 0 8px; }
 .stat .value { font-size: 22px; font-weight: 500; white-space: nowrap; }
 .stat .notes { display: flex; flex-direction: column; }
 .stat .notes .small, .stat .notes .trend { margin-top: 0; }
-.stat .unit, .month .unit { font-size: 13px; font-weight: 400; color: var(--secondary-text-color); }
+.stat .unit, .share .unit { font-size: 13px; font-weight: 400; color: var(--secondary-text-color); }
 .trend { font-size: 13px; }
 .trend.better { color: var(--good); }
 .trend.worse { color: var(--error); }

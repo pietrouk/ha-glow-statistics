@@ -1,8 +1,9 @@
-"""Sensors: today's totals, current prices and the latest reading time.
+"""Sensors: totals for today, yesterday, the last 30 days and last month, prices and the latest reading time.
 
 The Energy dashboard should use the ``glow_statistics:*`` external statistics, which
 place late readings in the hour they belong to. These sensors are for cards and
-automations; their state classes are valid so Home Assistant records them as they are.
+automations. Those that Home Assistant can keep long-term statistics of have a state class; totals
+of a past period don't, because they also go down.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -30,6 +32,7 @@ from .const import DOMAIN, NAME, PANEL_URL_PATH, TARIFF_TZ
 from .coordinator import GlowConfigEntry, GlowCoordinator, Stream, StreamData
 from .homes import home_name, shows_panel
 from .live import LiveMeter
+from .periods import PERIODS, PeriodTotals, Total
 from .statistics import CURRENCY
 
 PARALLEL_UPDATES = 0
@@ -140,8 +143,10 @@ async def async_setup_entry(
 ) -> None:
     """Create sensors for every stream."""
     coordinator = entry.runtime_data
-    # Keep history scheduled even if all latest-reading entities are disabled.
-    entry.async_on_unload(coordinator.async_add_listener(lambda: None))
+    totals = PeriodTotals(coordinator)
+    # This also keeps history scheduled if all latest-reading entities are disabled.
+    entry.async_on_unload(coordinator.async_add_listener(totals.async_recalculate))
+    totals.async_recalculate()  # from the statistics there already are, before the first import
     await coordinator.async_stored()
     entities: list[SensorEntity] = []
     meters = []
@@ -165,6 +170,11 @@ async def async_setup_entry(
             # Export has no standing charge.
             and not (stream.fuel.export and description.key == "standing_charge")
         )
+        entities.extend(
+            GlowPeriodSensor(totals, entry, stream, period, cost)
+            for period in PERIODS
+            for cost in ((False, True) if stream.cost_id else (False,))
+        )
         entry.async_create_background_task(hass, live.usage.async_refresh(), f"{DOMAIN}_{stream.key}_today")
         if stream.cost_id:
             entry.async_create_background_task(
@@ -177,6 +187,8 @@ async def async_setup_entry(
         in force when an override's time-of-day rates switch (always on the half hour)."""
         local = now.astimezone(TARIFF_TZ)
         midnight = local.hour == 0 and local.minute == 0
+        if midnight:
+            totals.async_recalculate()
         for meter in meters:
             if midnight:
                 meter.usage.async_update_listeners()
@@ -253,6 +265,62 @@ class GlowSensor(CoordinatorEntity, SensorEntity):
         if self.entity_description.resets_daily:
             return _today_start()
         return None
+
+
+class GlowPeriodSensor(CoordinatorEntity[PeriodTotals], SensorEntity):
+    """What a meter used, or what that cost, over yesterday, the last 30 days or last month."""
+
+    _attr_has_entity_name = True
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self, totals: PeriodTotals, entry: GlowConfigEntry, stream: Stream, period: str, cost: bool
+    ) -> None:
+        super().__init__(totals)
+        self._key = stream.key
+        self._period = period
+        self._cost = cost
+        name = ("export_earnings" if cost else "export") if stream.fuel.export else None
+        kind = "cost" if cost else "consumption"
+        self._attr_translation_key = f"{name or kind}_{period}"
+        self._attr_device_class = SensorDeviceClass.MONETARY if cost else SensorDeviceClass.ENERGY
+        self._attr_native_unit_of_measurement = CURRENCY if cost else UnitOfEnergy.KILO_WATT_HOUR
+        self._attr_unique_id = f"{entry.unique_id}_{stream.key}_{kind}_{period}"
+        self._attr_device_info = _device_info(entry, stream)
+
+    @property
+    def _total(self) -> Total | None:
+        """The total, unless it was worked out on another day."""
+        data = self.coordinator.data
+        if not data or data[0] != dt_util.now(TARIFF_TZ).date():
+            return None
+        return data[1].get(self._key, {}).get(self._period)
+
+    @property
+    def available(self) -> bool:
+        """Available once the statistics have been read today."""
+        return super().available and self._total is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Unknown without readings in the period."""
+        total = self._total
+        if total is None:
+            return None
+        return total.cost if self._cost else total.kwh
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Which days it covers, and whether Glow has all their readings yet."""
+        total = self._total
+        if total is None:
+            return None
+        return {
+            "first_day": total.first.isoformat(),
+            "last_day": total.last.isoformat(),
+            "days_with_readings": total.days,
+            "complete": total.complete,
+        }
 
 
 class GlowPermissionSensor(CoordinatorEntity[GlowCoordinator], SensorEntity):

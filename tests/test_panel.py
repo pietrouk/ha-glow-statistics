@@ -98,7 +98,7 @@ async def test_a_dashboard_at_the_same_address_is_left_alone(
 
 
 async def test_overview(hass: HomeAssistant, summer_data, config_entry, hass_ws_client) -> None:
-    """Yesterday by UK day, compared with the week before, and the connection to Hildebrand Glow."""
+    """Yesterday, the last 30 days and last month by UK day, and the connection to Hildebrand Glow."""
     summer_data.token_expires = utc(2026, 7, 22, 10)
     await setup_integration(hass, config_entry)
     result = await overview(hass, hass_ws_client)
@@ -115,7 +115,6 @@ async def test_overview(hass: HomeAssistant, summer_data, config_entry, hass_ws_
     assert elec["missing_half_hours"] == 0
     # 14 July (UK): 24 hours at 0.5 kWh, priced at 24.5p/kWh plus 50p standing charge.
     assert elec["yesterday"] == {"day": "2026-07-14", "kwh": 12.0, "cost": 3.44, "complete": True}
-    assert elec["week_before_kwh"] == 12.0
     # The 30 full UK days up to yesterday, every one with readings.
     assert elec["last_30_days"] == {
         "first": "2026-06-15",
@@ -123,6 +122,18 @@ async def test_overview(hass: HomeAssistant, summer_data, config_entry, hass_ws_
         "kwh": 360.0,
         "cost": 103.2,
         "days": 30,
+        "length": 30,
+        "complete": True,
+    }
+    # June: 30 days; the first hour of 1 June (UK) is before the first reading.
+    assert elec["last_month"] == {
+        "first": "2026-06-01",
+        "last": "2026-06-30",
+        "kwh": 359.5,
+        "cost": 102.58,
+        "days": 30,
+        "length": 30,
+        "complete": True,
     }
     assert elec["price_source"] == "glow"
     assert set(elec["entities"]) == {
@@ -167,7 +178,7 @@ def july(freezer) -> None:
 async def test_overview_partial_day_and_override(
     hass: HomeAssistant, fake_glow, july, config_entry, hass_ws_client
 ) -> None:
-    """Yesterday is still arriving; no comparison without a full week; an override prices today."""
+    """Yesterday is still arriving, the history is short, and an override prices today."""
     fake_glow.fill(ELEC, utc(2026, 7, 13), utc(2026, 7, 14, 12), 0.25)
     fake_glow.slots[ELEC].pop(utc(2026, 7, 14, 10))
     config_entry.add_to_hass(hass)
@@ -191,10 +202,19 @@ async def test_overview_partial_day_and_override(
     elec = next(m for m in result["meters"] if m["key"] == "electricity")
     assert elec["yesterday"]["complete"] is False
     assert elec["yesterday"]["kwh"] == 6.25
-    assert elec["week_before_kwh"] is None
     # Readings start on 13 July (01:00 UK), so the 30 days hold two days of readings.
     assert elec["last_30_days"]["days"] == 2
     assert elec["last_30_days"]["kwh"] == 17.75
+    assert elec["last_30_days"]["complete"] is False
+    assert elec["last_month"] == {
+        "first": "2026-06-01",
+        "last": "2026-06-30",
+        "kwh": None,
+        "cost": None,
+        "days": 0,
+        "length": 30,
+        "complete": True,
+    }
     assert elec["price_source"] == "override"
     assert elec["missing_half_hours"] == 1
     gas = next(m for m in result["meters"] if m["key"] == "gas")
@@ -206,6 +226,8 @@ async def test_overview_partial_day_and_override(
         "kwh": None,
         "cost": None,
         "days": 0,
+        "length": 30,
+        "complete": False,
     }
 
 

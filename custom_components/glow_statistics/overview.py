@@ -1,18 +1,15 @@
 """What the Overview of the Glow Statistics page shows, worked out on the server.
 
-The last 30 days' and yesterday's use and cost come from the integration's own long-term
-statistics, added up by UK day. The 30 days are full UK days ending yesterday. Today's figures and the prices now are the integration's sensors, which the page reads
-straight from Home Assistant's states, so they update as soon as the sensors do.
+Use and cost over yesterday, the last 30 days and last month come from the long-term statistics
+(see periods.py). Today's figures and the prices now are the integration's sensors, which the page
+reads straight from Home Assistant's states, so they update as soon as the sensors do.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
-from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -20,10 +17,9 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_OVERRIDES, DOMAIN, TARIFF_TZ
 from .coordinator import GlowConfigEntry, GlowCoordinator, Stream
 from .octopus import REGIONS
+from .periods import LAST_30_DAYS, LAST_MONTH, YESTERDAY, Daily, Total, async_daily, period_total
 from .tariffs import TariffResolver, overrides_for
 
-PERIOD_DAYS = 30  # the Overview's totals: the 30 full UK days up to yesterday
-COMPARE_DAYS = 7  # yesterday is compared with the daily average of the days before it
 QUIET_DAYS = 3  # a meter this long without readings shows a note instead of its figures
 SUBTITLES = {
     "electricity": "bought from the grid",
@@ -31,11 +27,6 @@ SUBTITLES = {
     "electricity_export": "sold to the grid",
 }
 SENSOR_KEYS = ("consumption_today", "cost_today", "unit_rate", "standing_charge", "last_reading")
-
-
-def uk_midnight(day: date) -> datetime:
-    """Start of a UK day, in UTC."""
-    return datetime.combine(day, datetime.min.time(), TARIFF_TZ).astimezone(UTC)
 
 
 def _hhmm(minutes: int) -> str:
@@ -58,56 +49,33 @@ def _entities(hass: HomeAssistant, entry: GlowConfigEntry, stream: Stream) -> di
     return found
 
 
-async def _daily(
-    hass: HomeAssistant, ids: list[str], first: date, last: date
-) -> dict[str, dict[date, float]]:
-    """Hourly changes added up by UK day, for the UK days ``first`` to ``last``."""
-    if not ids:
-        return {}
-    rows = await get_instance(hass).async_add_executor_job(
-        statistics_during_period,
-        hass,
-        uk_midnight(first),
-        uk_midnight(last + timedelta(days=1)),
-        set(ids),
-        "hour",
-        None,
-        {"change"},
-    )
-    out: dict[str, dict[date, float]] = {}
-    for statistic_id, items in rows.items():
-        days: dict[date, float] = defaultdict(float)
-        for row in items:
-            if row.get("change") is None:
-                continue
-            day = datetime.fromtimestamp(row["start"], UTC).astimezone(TARIFF_TZ).date()
-            days[day] += row["change"]
-        out[statistic_id] = dict(days)
-    return out
+def _period(total: Total) -> dict[str, Any]:
+    return {
+        "first": total.first.isoformat(),
+        "last": total.last.isoformat(),
+        "kwh": total.kwh,
+        "cost": total.cost,
+        "days": total.days,
+        "length": total.length,
+        "complete": total.complete,
+    }
 
 
 def _meter(
     coordinator: GlowCoordinator,
     stream: Stream,
     entities: dict[str, str],
-    daily: dict[str, dict[date, float]],
-    yesterday: date,
+    daily: Daily,
+    today: date,
     now: datetime,
 ) -> dict[str, Any]:
     data = coordinator.data.streams.get(stream.key) if coordinator.data else None
     failed = coordinator.data.failed.get(stream.key) if coordinator.data else None
     latest = data.last_reading if data else None
-    usage = daily.get(stream.energy_id, {})
-    costs = daily.get(stream.cost_id, {}) if stream.cost_id else {}
-    before = [usage[d] for k in range(1, COMPARE_DAYS + 1) if (d := yesterday - timedelta(days=k)) in usage]
-    first = yesterday - timedelta(days=PERIOD_DAYS - 1)
-    period = [first + timedelta(days=k) for k in range(PERIOD_DAYS)]
-    used_days = [d for d in period if d in usage]
-    cost_days = [d for d in period if d in costs]
+    yesterday = period_total(stream, daily, YESTERDAY, today, latest)
     overrides = overrides_for(
         coordinator.config_entry.options.get(CONF_OVERRIDES, []), stream.fuel.tariff_fuel or ""
     )
-    today = yesterday + timedelta(days=1)
     resolver = TariffResolver(overrides, [])
     prices_today = resolver.for_day(today)
     override_today = prices_today is not None
@@ -131,21 +99,13 @@ def _meter(
         "failed": failed,
         "missing_half_hours": data.missing_half_hours if data else None,
         "yesterday": {
-            "day": yesterday.isoformat(),
-            "kwh": round(usage[yesterday], 3) if yesterday in usage else None,
-            "cost": round(costs[yesterday], 2) if yesterday in costs else None,
-            # The day is complete once the newest reading reaches the end of it.
-            "complete": latest is not None and latest >= uk_midnight(today),
+            "day": yesterday.last.isoformat(),
+            "kwh": yesterday.kwh,
+            "cost": yesterday.cost,
+            "complete": yesterday.complete,
         },
-        "last_30_days": {
-            "first": first.isoformat(),
-            "last": yesterday.isoformat(),
-            "kwh": round(sum(usage[d] for d in used_days), 3) if used_days else None,
-            "cost": round(sum(costs[d] for d in cost_days), 2) if cost_days else None,
-            # Days with readings; fewer than 30 when the history is shorter or readings stopped.
-            "days": len(used_days),
-        },
-        "week_before_kwh": round(sum(before) / len(before), 3) if len(before) == COMPARE_DAYS else None,
+        LAST_30_DAYS: _period(period_total(stream, daily, LAST_30_DAYS, today, latest)),
+        LAST_MONTH: _period(period_total(stream, daily, LAST_MONTH, today, latest)),
         "price_source": "override"
         if override_today
         else ("glow" if stream.cost_id and stream.fuel.glow_tariff else None),
@@ -191,11 +151,10 @@ async def async_overview(hass: HomeAssistant, entry: GlowConfigEntry) -> dict[st
     """Everything the Overview tab shows for one home."""
     coordinator = entry.runtime_data
     now = dt_util.utcnow()
-    yesterday = now.astimezone(TARIFF_TZ).date() - timedelta(days=1)
-    ids = [i for s in coordinator.streams for i in (s.energy_id, s.cost_id) if i]
-    daily = await _daily(hass, ids, yesterday - timedelta(days=max(PERIOD_DAYS - 1, COMPARE_DAYS)), yesterday)
+    today = now.astimezone(TARIFF_TZ).date()
+    daily = await async_daily(hass, coordinator.streams, today)
     meters = [
-        _meter(coordinator, stream, _entities(hass, entry, stream), daily, yesterday, now)
+        _meter(coordinator, stream, _entities(hass, entry, stream), daily, today, now)
         for stream in coordinator.streams
     ]
     return {

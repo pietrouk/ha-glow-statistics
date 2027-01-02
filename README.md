@@ -130,16 +130,17 @@ With [more than one home](#more-than-one-home), choose the home at the top of th
 
 **Overview**
 
-* *Energy cost, last 30 days*: the electricity and gas cost of the 30 full UK days up to
-  yesterday, standing charges included, then the split: electricity and gas in £ and kWh, and
-  export (money earned, with an export override; kWh only without one). With export earnings, the
-  cost after them is shown too. It says *Complete* once Glow has readings from after
-  yesterday, and *Yesterday still arriving* before then. A meter with readings on only some of the
-  30 days (a short history, or readings that stopped) is flagged.
-* A card per meter. The first row has kWh used (or exported) in the last 30 days, yesterday and
-  today so far, each with its cost (or, for export, the money earned). Yesterday is compared with the average of the 7 days before.
-  Below that are the unit rate and standing charge in use now, and whether they come from Glow or
-  your override. A meter with no readings for over 3 days shows a note instead.
+* *Energy cost, last 30 days*: what the 30 full UK days up to yesterday cost, electricity and gas
+  together, standing charges included, less what you earned from export (with an export override).
+  It says *Complete* once Glow has readings from after yesterday, and *Yesterday still arriving*
+  before then. A meter with readings on only some of the 30 days (a short history, or readings that
+  stopped) is flagged.
+* A card per meter, headed by its share of that total and its kWh; export earnings count as a
+  minus. Export without an override shows only its kWh, and so does a home's only meter, as the
+  total is already its cost. Below that are yesterday and today so far, each with its cost (or, for
+  export, the money earned), and the unit rate and standing charge in use now, and whether they come
+  from Glow or your override. Yesterday is compared with the average of the 7 days before. A meter
+  with no readings for over 3 days shows a note instead.
 
 **Connection to Hildebrand Glow**
 
